@@ -271,13 +271,16 @@ SDL2 2.28.5, SDL2_ttf 2.20.2 and Mesa 24.0.9 llvmpipe (OpenGL 4.5 compatibility)
   playback deliberately fails so startup can continue; music and intros are not
   yet real.
 - Profile creation, camera panning, Story game selection and the Story game
-  board have been exercised with synthetic input. Actual chess gameplay, piece
-  movement, save/load and full keyboard/mouse behavior still need validation.
-  In gameplay, a click that arrives in the same input burst as a cursor move
-  can still be ignored while the board's hovered-unit update catches up; unit
-  selection needs the cursor to rest over the figure briefly. The host now
-  coalesces mouse-move messages and latches short button presses, but the
-  hover timing still needs a proper fix.
+  board have been exercised with synthetic input, and a Quick Play match has
+  been entered and played with injected clicks. Piece movement, save/load and
+  full keyboard/mouse behavior still need validation. The click issue is not
+  input delivery: every click reaches `GetAsyncKeyState`. The game maps the
+  cursor to a board square and selects the piece on that square; tall piece
+  models cover the square behind them, so clicking a torso can do nothing while
+  clicking the base selects the piece. In-match testing confirmed this (a base
+  click selected piece `0x1D`; a torso click on the neighboring tall piece left
+  it unselected; that piece's base click selected `0x1C`). A piece-aware
+  selection assist is still open.
 - Click diagnostics: pass `--clicklog <file>` (or set `LEGOCHESS_CLICKLOG`) to
   write raw mouse-button events, the button state seen by the game's
   `GetKeyState`/`GetAsyncKeyState` calls, raw and transformed cursor positions,

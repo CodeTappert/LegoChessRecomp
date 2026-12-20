@@ -5,9 +5,10 @@ game LEGO Chess. The goal is a native Windows x64 port with an OpenGL/Vulkan
 renderer (no DirectDraw/Direct3D/Glide wrapper), and a Linux build as the second
 target.
 
-The repository contains no game data. Users must supply their own ISO and the
-official 2.06B update. Extracted data and generated code live in ignored `game/`
-and `work/` directories.
+The repository contains no game data. Users must supply their own ISO (and the
+official 2.06B update for the currently supported executable). Base 1.0
+executable support is in progress. Extracted data and generated code live in
+ignored `game/` and `work/` directories.
 
 ## Status
 
@@ -35,8 +36,10 @@ and `work/` directories.
   mono/stereo audio and the WAVEFORMATEX coefficient table are handled; the PCM
   output matches Windows ACM byte-for-byte across all 164 game ADPCM files.
 - **Still in progress:** MIDI music and AVI intro playback still have bring-up
-  stubs. Full chess gameplay and save/load validation, and a packaged launcher
-  (including a console-less release build) remain.
+  stubs. Base 1.0 executable support (running without the 2.06B update), full
+  chess gameplay and save/load validation, and a console-less release build
+  remain. Port-side improvements are exposed through launcher/config toggles;
+  the optional click assist is the first.
 - The shared code target for all three languages is the official 2.06B
   executable. The localized 1.0 executables differ; 2.06B is international and
   installs the same executable for every language. Language differences live in
@@ -151,8 +154,9 @@ ctest --test-dir build/host-x64 --output-on-failure
 ```
 
 That produces the reusable `pcrecomp_hle` runtime, four upstream smoke tests
-(`win32hle_selftest`, `ddraw_selftest`, `dinput_selftest`, `dsound_selftest`)
-and the host's `msadpcm_selftest` decoder test.
+(`win32hle_selftest`, `ddraw_selftest`, `dinput_selftest`, `dsound_selftest`),
+the host's `msadpcm_selftest` decoder test and `host_config_selftest` for the
+launcher configuration.
 
 Lift the user-supplied 2.06B executable with pcrecomp's tools. The driver
 performs pcrecomp's normal discovery plus missing entry-point recovery. It also
@@ -168,9 +172,11 @@ python tools/lift_game.py --exe "work/en/original/2.06b/Lego Chess.exe" `
 ```
 
 The tool writes a `recomp_manifest.json` next to the generated C listing the
-source hash, function count and automatically recovered entry points. Link the
-generated engine module into the host by pointing CMake at its output
-directory:
+source hash, function count and automatically recovered entry points. It also
+post-processes the generated C to call the host's optional click assist at the
+board-selection site; the assist is a config/CLI toggle (the host's built-in
+default is off; see the launcher section). Link the generated engine module into
+the host by pointing CMake at its output directory:
 
 ```powershell
 cmake -S . -B build/host-x64 -G Ninja `
@@ -260,6 +266,23 @@ renderer check without a desktop can run under Xvfb with Mesa's software
 renderer; the verified setup was Alpine 3.20, GCC 13.2.1, CMake 3.29.3,
 SDL2 2.28.5, SDL2_ttf 2.20.2 and Mesa 24.0.9 llvmpipe (OpenGL 4.5 compatibility).
 
+### Launcher and configuration toggles
+
+The repository root contains platform launchers and a shared INI file:
+
+- Windows: run `legochess.cmd` (uses `build/host-x64/legochess_recomp.exe`).
+- Linux: run `./legochess.sh` (uses `build/linux-x64/legochess_recomp`).
+- Both pass `legochess.ini` to the host as `--config`. Set
+  `LEGOCHESS_CONFIG` to use another file, or pass CLI options after the launcher;
+  command-line options override the file.
+
+Supported `legochess.ini` keys are `exe`, `data`, `language` (`auto`, `en`, `de`,
+`it`), `opengl`, `headless`, `click_assist`, and `click_log`. Relative paths are
+resolved against the config file. The sample uses `game/en`, the native renderer,
+automatic language selection, and `click_assist=1`; set `click_assist=0` for the
+original square-only hit test. The host's own default is off. Optional features
+must be exposed as toggles here; the click assist is the first.
+
 ### Current limitations
 
 - The native renderer handles the KLib polygon slots and the single-triangle
@@ -279,18 +302,27 @@ SDL2 2.28.5, SDL2_ttf 2.20.2 and Mesa 24.0.9 llvmpipe (OpenGL 4.5 compatibility)
   models cover the square behind them, so clicking a torso can do nothing while
   clicking the base selects the piece. In-match testing confirmed this (a base
   click selected piece `0x1D`; a torso click on the neighboring tall piece left
-  it unselected; that piece's base click selected `0x1C`). A piece-aware
-  selection assist is still open.
-- Click diagnostics: pass `--clicklog <file>` (or set `LEGOCHESS_CLICKLOG`) to
-  write raw mouse-button events, the button state seen by the game's
-  `GetKeyState`/`GetAsyncKeyState` calls, raw and transformed cursor positions,
-  and a few board/UI globals. While logging is enabled, F9 marks a click that
-  did not select and F10 marks one that did; those keys are consumed by the
-  logger. The host itself never chooses click targets; the log separates input
-  delivery from the game's own hit-testing and turn state.
+  it unselected; that piece's base click selected `0x1C`). An optional
+  piece-body selection assist is available: `--click-assist` (or
+  `LEGOCHESS_CLICK_ASSIST=1`) redirects an empty-tile torso click to the
+  frontmost friendly piece in the same file within two ranks. The host default
+  is off; the sample `legochess.ini` enables it. Pawn selection and destination
+  clicks are unchanged.
+- The current lift uses the official 2.06B international executable. The setup
+  identifies and extracts the base 1.0 English/German/Italian releases, but their
+  localized executables are not yet lifted and selected at runtime, so running
+  without the update is not yet supported.
+- Click diagnostics: pass `--clicklog <file>`, set `click_log` in
+  `legochess.ini`, or set `LEGOCHESS_CLICKLOG` to write raw mouse-button events,
+  the button state seen by the game's `GetKeyState`/`GetAsyncKeyState` calls, raw
+  and transformed cursor positions, and a few board/UI globals. While logging is
+  enabled, F9 marks a click that did not select and F10 marks one that did; those
+  keys are consumed by the logger. The optional click assist is the only
+  host-side target adjustment and is off unless enabled; otherwise the log
+  separates input delivery from the game's own hit-testing and turn state.
 - Language selection is automatic from `<game-dir>/extracted.json` (or an
-  explicit `--language`/`--langid`); a packaged launcher that hides the console
-  in release builds still needs work.
+  explicit `--language`/`--langid`); the launcher wrappers read `legochess.ini`
+  and use the same config file. A console-less release build still needs work.
 - The Linux host builds and has been verified headlessly and under Xvfb/Mesa;
   full Linux gameplay/audio parity and a packaged distribution still need work.
 

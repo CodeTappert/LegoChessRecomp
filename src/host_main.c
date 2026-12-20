@@ -22,12 +22,14 @@
 #endif
 
 #include "host.h"
+#include "host_config.h"
 #include "pe_loader.h"
 #include "renderer_gl.h"
 #include "win32hle.h"
 
 extern const win32hle_shim win32hle_extra[];
 void hle_extra_set_system_language(uint16_t langid);
+void hle_extra_set_click_assist(int enabled);
 
 #define MAX_PRELOADS 8
 
@@ -111,7 +113,8 @@ static void usage(const char *prog) {
     fprintf(stderr,
             "usage: %s --exe <Lego Chess.exe> --data <game-data-dir> [--headless]\n"
             "       [--preload <lifted-module.dll>]...\n"
-            "       [--opengl] [--language en|de|it | --langid <LANGID>]\n"
+            "       [--config <file>] [--opengl] [--language en|de|it | --langid <LANGID>]\n"
+            "       [--click-assist|--no-click-assist]  piece-body selection assist (default off)\n"
             "       [--clicklog <file>]  log mouse events and F9/F10 markers\n"
             "       If neither language option is given, extracted.json in --data selects it.\n",
             prog);
@@ -148,14 +151,17 @@ int main(int argc, char **argv) {
     const char *exe = NULL;
     const char *data = NULL;
     const char *language = NULL;
-    const char *clicklog = getenv("LEGOCHESS_CLICKLOG");
-    if (clicklog && !*clicklog) clicklog = NULL;
+    const char *clicklog = NULL;
+    const char *config_path = NULL;
     const char *preloads[MAX_PRELOADS];
     int npreloads = 0;
     int have_langid = 0;
     uint16_t langid = 0x0409u;
-    int headless = 0;
-    int opengl = 0;
+    int headless = -1;
+    int opengl = -1;
+    int click_assist = -1;
+    HostConfig config;
+    host_config_init(&config);
     FILE *clicklog_file = NULL;
 
     for (int i = 1; i < argc; ++i) {
@@ -177,6 +183,8 @@ int main(int argc, char **argv) {
             have_langid = 1;
         } else if (!strcmp(argv[i], "--clicklog") && i + 1 < argc) {
             clicklog = argv[++i];
+        } else if (!strcmp(argv[i], "--config") && i + 1 < argc) {
+            config_path = argv[++i];
         } else if (!strcmp(argv[i], "--preload") && i + 1 < argc) {
             if (npreloads >= MAX_PRELOADS) {
                 fprintf(stderr, "[host] too many --preload modules\n");
@@ -187,6 +195,10 @@ int main(int argc, char **argv) {
             headless = 1;
         } else if (!strcmp(argv[i], "--opengl")) {
             opengl = 1;
+        } else if (!strcmp(argv[i], "--click-assist")) {
+            click_assist = 1;
+        } else if (!strcmp(argv[i], "--no-click-assist")) {
+            click_assist = 0;
         } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
             usage(argv[0]);
             return 0;
@@ -195,6 +207,39 @@ int main(int argc, char **argv) {
             usage(argv[0]);
             return 2;
         }
+    }
+    if (config_path) {
+        char config_abs[4096];
+        char config_error[512];
+        if (absolute_path(config_path, config_abs, sizeof config_abs))
+            return 2;
+        if (host_config_load(config_abs, &config, config_error,
+                             sizeof config_error)) {
+            fprintf(stderr, "[host] config: %s\n", config_error);
+            return 2;
+        }
+        fprintf(stderr, "[host] config: %s\n", config_abs);
+        if (!exe && config.have_exe) exe = config.exe;
+        if (!data && config.have_data) data = config.data;
+        if (!language && !have_langid && config.have_language)
+            language = config.language;
+        if (!clicklog && config.have_click_log) clicklog = config.click_log;
+        if (click_assist < 0 && config.click_assist >= 0)
+            click_assist = config.click_assist;
+        if (opengl < 0 && config.opengl >= 0) opengl = config.opengl;
+        if (headless < 0 && config.headless >= 0)
+            headless = config.headless;
+    }
+    if (click_assist >= 0) {
+        hle_extra_set_click_assist(click_assist);
+        fprintf(stderr, "[host] click assist: %s\n",
+                click_assist ? "enabled" : "disabled");
+    }
+    if (opengl < 0) opengl = 0;
+    if (headless < 0) headless = 0;
+    if (!clicklog) {
+        const char *env = getenv("LEGOCHESS_CLICKLOG");
+        if (env && *env) clicklog = env;
     }
     if (!exe || !data) {
         usage(argv[0]);

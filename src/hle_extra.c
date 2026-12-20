@@ -17,6 +17,56 @@ void hle_extra_set_system_language(uint16_t langid) {
     g_system_langid = langid;
 }
 
+/* Port-side click assist. A torso click can land on the empty tile two ranks
+ * behind a tall piece. When no piece is selected, find the frontmost friendly
+ * piece in the same file that is within two ranks and let the normal selection
+ * path run on that square. Destination clicks (p653 != 0) are never touched.
+ * Disabled by default; enable with --click-assist or
+ * LEGOCHESS_CLICK_ASSIST=1. */
+static int g_click_assist = -1;
+void hle_extra_set_click_assist(int enabled) { g_click_assist = enabled; }
+static int click_assist_enabled(void) {
+    if (g_click_assist < 0) {
+        const char *v = getenv("LEGOCHESS_CLICK_ASSIST");
+        g_click_assist = v && v[0] &&
+            (!strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true") ||
+             !strcmp(v, "yes"));
+    }
+    return g_click_assist;
+}
+int click_assist(void) {
+    if (!click_assist_enabled()) return 0;
+    if (MEM32(0x653C44) != 0) return 0;
+    if (MEM32(0x4846F4) != 0xFFFFFFFFu) return 0;
+    unsigned row = MEM32(0x6A0340), col = MEM32(0x6A0344);
+    if (row >= 8 || col >= 7) return 0;
+    if (MEM8(0x5B1AC0 + row * 8 + col) != 0) return 0;
+
+    /* The player's side is the one occupying the near (high-column) ranks. */
+    int player_high = -1;
+    for (int c = 7; c >= 0 && player_high < 0; --c) {
+        int high = 0, low = 0;
+        for (int r = 0; r < 8; ++r) {
+            unsigned p = MEM8(0x5B1AC0 + r * 8 + c);
+            if (!p) continue;
+            if (p > 0x10u) ++high; else ++low;
+        }
+        if (high || low) player_high = high > low;
+    }
+    if (player_high < 0) return 0;
+
+    for (int c = 7; c > (int)col; --c) {
+        unsigned p = MEM8(0x5B1AC0 + row * 8 + c);
+        if (!p) continue;
+        if (c - (int)col > 2) continue;
+        if ((p > 0x10u) != (player_high != 0)) return 0;
+        MEM32(0x6A0344) = (uint32_t)c;
+        MEM32(0x52EEBC) = row * 8 + (7 - c);
+        return 1;
+    }
+    return 0;
+}
+
 /* BOOL GetClipCursor(LPRECT lpRect) */
 static void x_GetClipCursor(void) {
     uint32_t rect = A32(0);

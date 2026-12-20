@@ -26,10 +26,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PCRECOMP_TOOLS = REPO_ROOT / "third_party" / "pcrecomp" / "tools"
+TOOLS_DIR = Path(__file__).resolve().parent
 for _subdir in ("pe", "disasm", "lift"):
     _path = str(PCRECOMP_TOOLS / _subdir)
     if _path not in sys.path:
         sys.path.insert(0, _path)
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 
 try:
     from capstone import CS_ARCH_X86, CS_MODE_32, Cs
@@ -42,6 +45,8 @@ except ImportError as exc:  # pragma: no cover - dependency error path
         "pcrecomp's lift tools could not be imported. Run "
         "`git submodule update --init --recursive` and install capstone."
     ) from exc
+
+from click_assist_patch import patch_generated_click_assist
 
 
 def parse_seed(text: str) -> int:
@@ -190,6 +195,15 @@ def lift(exe_path: Path, out_dir: Path, manual_seeds: set[int], *,
 
     generate_recomp_files(functions, iat_map, str(out_dir), split_size=split_size)
 
+    patched = patch_generated_click_assist(out_dir)
+    if patched:
+        print(
+            "[lift] click assist: patched "
+            + ", ".join(path.name for path in patched)
+        )
+    else:
+        print("[lift] click assist: no board-selection call site in this module")
+
     manifest = {
         "source": exe_path.name,
         "source_sha256": hashlib.sha256(exe_path.read_bytes()).hexdigest(),
@@ -197,6 +211,7 @@ def lift(exe_path: Path, out_dir: Path, manual_seeds: set[int], *,
         "manual_seeds": [f"0x{seed:08X}" for seed in sorted(manual_seeds)],
         "recovered_seeds": [f"0x{seed:08X}" for seed in sorted(recovered)],
         "recovery_rounds": rounds_used,
+        "click_assist_patched": bool(patched),
     }
     (out_dir / "recomp_manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"

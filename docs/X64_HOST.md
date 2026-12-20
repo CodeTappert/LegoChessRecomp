@@ -47,8 +47,8 @@ The CMake host target is cross-platform and builds as
 Verified under Alpine 3.20 (musl), GCC 13.2.1, CMake 3.29.3, SDL2 2.28.5,
 SDL2_ttf 2.20.2 and Mesa 24.0.9 llvmpipe under Xvfb:
 
-- the four CTest runtime tests and `msadpcm_selftest` pass with
-  `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`;
+- the four CTest runtime tests, `msadpcm_selftest`, and `host_config_selftest`
+  pass with `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`;
 - `--headless --opengl` with SDL's dummy video/audio drivers boots the
   user-supplied 2.06B executable and data and runs the startup ACM path with
   native MS ADPCM decoding;
@@ -111,6 +111,22 @@ The patch makes two kinds of change:
 The build uses MinGW-w64 GCC 16.1.0, CMake 3.31, Ninja 1.12, SDL2 2.32.10 and
 SDL2_ttf 2.24.0. The runtime is compiled with
 `-DRECOMP_MEM_BASE=0x100000000000ULL`, the based 4 GB guest-memory arena.
+
+## Launcher and optional toggles
+
+`legochess.cmd` (Windows) and `legochess.sh` (Linux) launch the corresponding
+host build with the repository-root `legochess.ini` passed as `--config`. The
+host also accepts `--config` directly. `LEGOCHESS_CONFIG` can select another
+file; CLI options after the launcher override the file.
+
+`legochess.ini` supports `exe`, `data`, `language` (`auto`, `en`, `de`, `it`),
+`opengl`, `headless`, `click_assist`, and `click_log`. Relative paths are
+resolved against the config file. The sample points at `game/en` and enables
+`click_assist`; set it to `0` for the original square-only hit test. The host's
+built-in default for every optional improvement is off. New port-side
+improvements should be added to this config/CLI toggle surface.
+`LEGOCHESS_CLICK_ASSIST` and `LEGOCHESS_CLICKLOG` remain developer fallbacks
+used only when neither a config key nor a CLI option sets the value.
 
 ## Bring-up findings
 
@@ -186,15 +202,22 @@ SDL2_ttf 2.24.0. The runtime is compiled with
   base works. A controlled in-match test confirmed this: a base click at
   `(270,350)` selected piece `0x1D`, the same click deselected it, a torso click
   at `(350,280)` did not select, and the base click at `(350,350)` selected
-  `0x1C`. A piece-aware selection assist is still open. Actual chess gameplay
-  input, save/load and full keyboard/mouse coverage still need validation.
-- **Click diagnostics:** `--clicklog <file>` (or `LEGOCHESS_CLICKLOG`) makes
-  the runtime log raw mouse-button events, the button state returned by
-  `GetKeyState`/`GetAsyncKeyState`, raw and transformed cursor positions, and
-  candidate board/UI globals with millisecond timestamps. F9 marks a failed
-  selection, F10 a successful one; the marker keys are swallowed while logging.
-  The host does not choose click targets; this only records what the game's own
-  hit-testing and turn logic receive.
+  `0x1C`. An optional click assist is now available with `--click-assist` (or
+  `LEGOCHESS_CLICK_ASSIST=1`): it redirects an empty-tile torso click to the
+  frontmost friendly piece in the same file within two ranks and reruns the
+  normal selection path. The host default is off; the sample launcher config
+  enables it. Pawn-row clicks and destination moves were verified to stay
+  unchanged. The lift driver applies the required call with
+  `tools/click_assist_patch.py`. Actual chess gameplay input, save/load and full
+  keyboard/mouse coverage still need validation.
+- **Click diagnostics:** `--clicklog <file>`, `click_log` in `legochess.ini`,
+  or `LEGOCHESS_CLICKLOG` makes the runtime log raw mouse-button events, the
+  button state returned by `GetKeyState`/`GetAsyncKeyState`, raw and transformed
+  cursor positions, and candidate board/UI globals with millisecond timestamps.
+  F9 marks a failed selection, F10 a successful one; the marker keys are
+  swallowed while logging. The diagnostic log itself does not change targets;
+  the optional click assist is the only host-side target adjustment and is off
+  unless enabled.
 
 ## Upstream self-test results
 
@@ -207,16 +230,17 @@ The initial portable-host validation on Windows x64 produced:
 | `dinput_selftest` | ok |
 | `dsound_selftest` | ok |
 | `msadpcm_selftest` (host audio decoder) | ok |
+| `host_config_selftest` (launcher INI/path resolution) | ok |
 | `host_selftest` (synthetic PE, message loop, WndProc) | runs; final WM_PAINT DIB-blit pixel check fails |
 | `gdi_selftest` | fails: no host TrueType font found for Arial; also depends on `/tmp` fixture paths |
 | `hle_path_selftest` | fails in `mkdtemp` (POSIX `/tmp` assumptions) |
 | `storage_selftest` | fails: tries to create `C:/tmp/...` |
 
-The four upstream tests registered in CTest remain the runtime smoke tests;
-`msadpcm_selftest` was added for the host's MS ADPCM decoder. The four runtime
-tests and `msadpcm_selftest` also pass on Linux x86-64 (Alpine 3.20, musl, GCC
-13.2.1). The other failures are host font/fixture issues, not failures of the
-based memory model or the shim ABI.
+The four upstream runtime tests remain the CTest smoke tests; the host adds
+`msadpcm_selftest` for the audio decoder and `host_config_selftest` for the
+launcher INI and path resolution. All six pass on Windows x64 and on Linux
+x86-64 (Alpine 3.20, musl, GCC 13.2.1). The other listed failures are host
+font/fixture issues, not failures of the based memory model or the shim ABI.
 
 ## Next host steps
 
@@ -226,13 +250,19 @@ based memory model or the shim ABI.
    retired.
 2. **Audio:** implement MIDI music output and AVI intro playback. MS ADPCM
    sound decoding is complete.
-3. **Gameplay and input:** validate chess gameplay, piece movement, save/load
+3. **Executable/update support:** lift and select the base 1.0 English/German/
+   Italian executables as well as the 2.06B international update, including
+   localized and mixed data/executable combinations.
+4. **Gameplay and input:** validate chess gameplay, piece movement, save/load
    and full keyboard/mouse behavior; profile creation, menus, camera movement
-   and Story game navigation are now exercised.
-4. **Linux host:** the target builds and renders the localized profile screens;
+   and Story game navigation are now exercised. The click assist is an optional
+   config/CLI toggle and needs broader validation.
+5. **Linux host:** the target builds and renders the localized profile screens;
    add a reproducible container/CI build and validate full gameplay and audio
    parity.
-5. **Packaging:** automatic language selection now comes from the manifest copy
-   in the game data directory. Add a release launcher that hides the console and
-   installs the host/scripts, while continuing to require user-supplied game
-   data.
+6. **Packaging and toggles:** launcher wrappers (`legochess.cmd`,
+   `legochess.sh`) and `legochess.ini` now exist; automatic language selection
+   comes from the manifest copy in the game data directory. Add a console-less
+   release build and install integration while continuing to require
+   user-supplied game data. Non-essential port improvements must remain explicit
+   config/CLI toggles.

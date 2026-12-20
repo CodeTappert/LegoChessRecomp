@@ -41,11 +41,19 @@ directories.
   game's 4-bit MS ADPCM WAVs to real 16-bit PCM. Full and partial blocks,
   mono/stereo audio and the WAVEFORMATEX coefficient table are handled; the PCM
   output matches Windows ACM byte-for-byte across all 164 game ADPCM files.
-- **Still in progress:** MIDI music and AVI intro playback still have bring-up
-  stubs. German and Italian 1.0 base executables, full chess gameplay and
-  save/load validation, and a console-less release build remain. Port-side
-  improvements are exposed through launcher/config toggles; the optional click
-  assist is the first.
+- **MIDI music plays through a host synth:** the game's WINMM MIDI-stream API is
+  served by a dependency-free software synth mixed into the host audio stream.
+  It consumes the game's MIDIEVENT buffers, follows tempo and time division,
+  renders notes/controllers/program changes, and returns the position/done
+  callbacks that keep the game's double buffer refilled. The update and English
+  base hosts streamed music continuously on Windows; the Linux host also
+  streamed it under Xvfb. A native WinMM device is available as an opt-in
+  backend through `native_midi=1` or `--native-midi`; software is the default.
+- **Still in progress:** AVI intro/outro playback still has bring-up stubs.
+  German and Italian 1.0 base executables, full chess gameplay and save/load
+  validation, and a console-less release build remain. Port-side improvements
+  are exposed through launcher/config toggles; the optional click assist and
+  native MIDI backend are examples.
 - The default code target for all three languages is the official 2.06B
   executable; the English 1.0 base uses its own lifted executable and host build.
   The localized 1.0 executables differ and are not lifted yet. 2.06B is

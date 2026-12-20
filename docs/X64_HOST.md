@@ -67,6 +67,33 @@ the original profile screen. The English base profile screen, profile creation
 and 3D main-menu room were validated. German/Italian base executables and a
 Linux base host build remain outstanding.
 
+## MIDI music
+
+The game's music player drives WINMM's midiStream API. It opens one stream with
+`CALLBACK_FUNCTION`, sets the time division with `midiStreamProperty`
+(`MIDIPROP_TIMEDIV`, 192), prepares two 0x800-byte `MIDIHDR` buffers, and queues
+them with `midiStreamOut`. The valid data length is in `dwBytesRecorded`. The
+buffers contain `MIDIEVENT` records (tick deltas, tempo changes and optional
+`MEVT_F_CALLBACK` flags), not raw MIDI bytes. The completion and position
+callbacks are what keep the game's double buffer refilled.
+
+The host implements the stream functions and the `midiOut*` header helpers. The
+portable default backend is `src/midi_soft.c`, a dependency-free 44.1 kHz stereo
+software synth mixed through pcrecomp's host audio streams. It parses the
+`MIDIEVENT` chunks, tracks tempo/time division, renders notes, controllers and
+program changes with a small General MIDI family approximation, emits
+`MOM_POSITIONCB` for callback-flagged events, and emits `MOM_DONE` when each
+buffer has been consumed. The output is mixed with the game's DirectSound
+effects.
+
+A native WinMM output backend is available as an opt-in (`native_midi=1` in
+`legochess.ini`, `--native-midi`, or `LEGOCHESS_MIDI_NATIVE=1` when no config key
+is present). If the device cannot be opened it falls back to the software synth.
+The software path is the default because MIDI devices may enumerate on systems
+where they cannot actually be opened. `midi_selftest` checks the stream parser,
+timing, callbacks and teardown; the update and English base hosts streamed music
+on Windows, and the update host streamed it under Linux/Xvfb.
+
 ## Linux host
 
 The CMake host target is cross-platform and builds as
@@ -282,8 +309,9 @@ font/fixture issues, not failures of the based memory model or the shim ABI.
    chromakey state; validate clipping, alpha/depth ordering and filter fidelity
    across all scenes. The unused legacy software-plugin comparison path can be
    retired.
-2. **Audio:** implement MIDI music output and AVI intro playback. MS ADPCM
-   sound decoding is complete.
+2. **Audio:** implement AVI intro/outro playback. MIDI music is implemented
+   through the portable software synth, with native WinMM as an optional
+   backend. MS ADPCM sound decoding is complete.
 3. **Executable/update support:** lift and select the German/Italian 1.0 base
    executables and validate localized/mixed data/executable combinations. The
    English 1.0 base and 2.06B international update are supported in separate

@@ -23,6 +23,7 @@
 
 #include "host.h"
 #include "host_config.h"
+#include "midi_host.h"
 #include "pe_loader.h"
 #include "renderer_gl.h"
 #include "win32hle.h"
@@ -115,6 +116,7 @@ static void usage(const char *prog) {
             "       [--preload <lifted-module.dll>]...\n"
             "       [--config <file>] [--opengl] [--language en|de|it | --langid <LANGID>]\n"
             "       [--click-assist|--no-click-assist]  piece-body selection assist (default off)\n"
+            "       [--native-midi|--no-native-midi]  use a native WinMM MIDI device for music\n"
             "       [--clicklog <file>]  log mouse events and F9/F10 markers\n"
             "       If neither language option is given, extracted.json in --data selects it.\n",
             prog);
@@ -160,6 +162,7 @@ int main(int argc, char **argv) {
     int headless = -1;
     int opengl = -1;
     int click_assist = -1;
+    int native_midi = -1;
     HostConfig config;
     host_config_init(&config);
     FILE *clicklog_file = NULL;
@@ -199,6 +202,10 @@ int main(int argc, char **argv) {
             click_assist = 1;
         } else if (!strcmp(argv[i], "--no-click-assist")) {
             click_assist = 0;
+        } else if (!strcmp(argv[i], "--native-midi")) {
+            native_midi = 1;
+        } else if (!strcmp(argv[i], "--no-native-midi")) {
+            native_midi = 0;
         } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
             usage(argv[0]);
             return 0;
@@ -226,6 +233,8 @@ int main(int argc, char **argv) {
         if (!clicklog && config.have_click_log) clicklog = config.click_log;
         if (click_assist < 0 && config.click_assist >= 0)
             click_assist = config.click_assist;
+        if (native_midi < 0 && config.native_midi >= 0)
+            native_midi = config.native_midi;
         if (opengl < 0 && config.opengl >= 0) opengl = config.opengl;
         if (headless < 0 && config.headless >= 0)
             headless = config.headless;
@@ -234,6 +243,11 @@ int main(int argc, char **argv) {
         hle_extra_set_click_assist(click_assist);
         fprintf(stderr, "[host] click assist: %s\n",
                 click_assist ? "enabled" : "disabled");
+    }
+    if (native_midi >= 0) {
+        midi_host_set_native_enabled(native_midi);
+        fprintf(stderr, "[host] native MIDI: %s\n",
+                native_midi ? "enabled" : "software synth");
     }
     if (opengl < 0) opengl = 0;
     if (headless < 0) headless = 0;

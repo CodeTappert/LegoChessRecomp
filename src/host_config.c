@@ -86,6 +86,7 @@ void host_config_init(HostConfig *cfg) {
     cfg->click_assist = -1;
     cfg->opengl = -1;
     cfg->headless = -1;
+    cfg->native_midi = -1;
 }
 
 int host_config_load(const char *path, HostConfig *cfg,
@@ -209,6 +210,14 @@ int host_config_load(const char *path, HostConfig *cfg,
                 fclose(fp);
                 if (err && err_size)
                     snprintf(err, err_size, "%s:%d: headless must be 0 or 1",
+                             path, line_number);
+                return 1;
+            }
+        } else if (!strcmp(key, "native_midi")) {
+            if (parse_bool(value, &cfg->native_midi)) {
+                fclose(fp);
+                if (err && err_size)
+                    snprintf(err, err_size, "%s:%d: native_midi must be 0 or 1",
                              path, line_number);
                 return 1;
             }

@@ -42,6 +42,7 @@ int main(void) {
         "click_assist=1\r\n"
         "opengl=on\r\n"
         "headless=no\r\n"
+        "native_midi=1\r\n"
         "click_log=logs/click.log\r\n"
         "unknown_future_toggle=9\r\n",
         fp);
@@ -51,7 +52,7 @@ int main(void) {
     host_config_init(&cfg);
     char err[512];
     int failed = check(cfg.click_assist == -1 && cfg.opengl == -1 &&
-                           cfg.headless == -1,
+                           cfg.headless == -1 && cfg.native_midi == -1,
                        "init defaults");
     int rc = host_config_load(path, &cfg, err, sizeof err);
     if (rc != 0) {
@@ -69,6 +70,7 @@ int main(void) {
                     "language normalized");
     failed |= check(cfg.click_assist == 1, "click_assist");
     failed |= check(cfg.opengl == 1 && cfg.headless == 0, "booleans");
+    failed |= check(cfg.native_midi == 1, "native_midi");
     failed |= check(cfg.have_click_log &&
                         strstr(cfg.click_log, "logs") != NULL,
                     "click_log path resolved");

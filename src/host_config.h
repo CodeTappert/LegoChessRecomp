@@ -20,6 +20,7 @@ typedef struct HostConfig {
     int click_assist;
     int opengl;
     int headless;
+    int native_midi;
 } HostConfig;
 
 void host_config_init(HostConfig *cfg);

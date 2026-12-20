@@ -156,6 +156,22 @@ if(LEGOCHESS_BUILD_HOST_TESTS)
     add_executable(host_config_selftest tests/host_config_selftest.c src/host_config.c)
     target_include_directories(host_config_selftest PRIVATE src)
     add_test(NAME host_config_selftest COMMAND host_config_selftest)
+
+    add_executable(midi_selftest tests/midi_selftest.c src/midi_soft.c)
+    target_include_directories(midi_selftest PRIVATE src)
+    target_link_libraries(midi_selftest PRIVATE pcrecomp_hle)
+    add_test(NAME midi_selftest COMMAND midi_selftest)
+    set_tests_properties(midi_selftest PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy"
+    )
+    if(WIN32)
+        add_custom_command(TARGET midi_selftest POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:SDL2::SDL2>" "$<TARGET_FILE_DIR:midi_selftest>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:SDL2_ttf::SDL2_ttf>" "$<TARGET_FILE_DIR:midi_selftest>"
+        )
+    endif()
 endif()
 
 # Optional game-host target. Generated C is always made from the user's own
@@ -207,6 +223,8 @@ if(LEGOCHESS_RECOMP_DIR)
         src/host_main.c
         src/host_config.c
         src/hle_extra.c
+        src/midi_host.c
+        src/midi_soft.c
         src/msadpcm.c
         src/renderer_gl.c
         ${LEGOCHESS_RECOMP_SOURCES}

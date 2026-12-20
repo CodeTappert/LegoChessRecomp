@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "msadpcm.h"
+#include "midi_host.h"
 #include "win32hle.h"
 
 /* The 2.06B international executable selects its language from the primary
@@ -25,6 +26,11 @@ void hle_extra_set_system_language(uint16_t langid) {
  * LEGOCHESS_CLICK_ASSIST=1. */
 static int g_click_assist = -1;
 void hle_extra_set_click_assist(int enabled) { g_click_assist = enabled; }
+static int media_trace(void) {
+    static int value = -1;
+    if (value < 0) value = getenv("LEGOCHESS_MEDIA_TRACE") ? 1 : 0;
+    return value;
+}
 static int click_assist_enabled(void) {
     if (g_click_assist < 0) {
         const char *v = getenv("LEGOCHESS_CLICK_ASSIST");
@@ -141,12 +147,20 @@ static void x_GetVolumeInformationA(void) {
 static void x_AVIFileInit(void) { RET(0, 0); }
 static void x_AVIFileExit(void) { RET(0, 0); }
 static void x_AVIFileOpenA(void) {
+    if (media_trace())
+        fprintf(stderr, "[media] AVIFileOpenA(file=\"%s\", flags=0x%X)\n",
+                ASTR(1) ? ASTR(1) : "", (unsigned)A32(2));
     if (A32(0)) MEM32(A32(0)) = 0;
     RET(AVIERR_FILECANTOPEN, 4);
 }
 static void x_AVIFileRelease(void) { RET(0, 1); }
 static void x_AVIFileInfoA(void) { RET(AVIERR_FILECANTOPEN, 3); }
 static void x_AVIFileGetStream(void) {
+    if (media_trace())
+        fprintf(stderr, "[media] AVIFileGetStream(file=%08X, type=%c%c%c%c, lParam=%u)\n",
+                (unsigned)A32(0), (int)(A32(2) & 0xFF), (int)((A32(2) >> 8) & 0xFF),
+                (int)((A32(2) >> 16) & 0xFF), (int)((A32(2) >> 24) & 0xFF),
+                (unsigned)A32(3));
     if (A32(1)) MEM32(A32(1)) = 0;
     RET(AVIERR_FILECANTOPEN, 4);
 }
@@ -154,11 +168,37 @@ static void x_AVIStreamRelease(void) { RET(0, 1); }
 static void x_AVIStreamAddRef(void) { RET(0, 1); }
 static void x_AVIStreamLength(void) { RET(0, 1); }
 static void x_AVIStreamStart(void) { RET(0, 1); }
-static void x_AVIStreamReadFormat(void) { RET(AVIERR_FILECANTOPEN, 4); }
-static void x_AVIStreamRead(void) { RET(AVIERR_FILECANTOPEN, 7); }
-static void x_AVIStreamInfoA(void) { RET(AVIERR_FILECANTOPEN, 3); }
-static void x_AVIStreamGetFrameOpen(void) { RET(0, 2); }
-static void x_AVIStreamGetFrame(void) { RET(0, 2); }
+static void x_AVIStreamReadFormat(void) {
+    if (media_trace())
+        fprintf(stderr, "[media] AVIStreamReadFormat(stream=%08X, pos=%u, fmt=%08X, size=%u)\n",
+                (unsigned)A32(0), (unsigned)A32(1), (unsigned)A32(2), (unsigned)A32(3));
+    RET(AVIERR_FILECANTOPEN, 4);
+}
+static void x_AVIStreamRead(void) {
+    if (media_trace())
+        fprintf(stderr, "[media] AVIStreamRead(stream=%08X, pos=%u, len=%u, buf=%08X, size=%u, out=%08X, outlen=%08X)\n",
+                (unsigned)A32(0), (unsigned)A32(1), (unsigned)A32(2), (unsigned)A32(3),
+                (unsigned)A32(4), (unsigned)A32(5), (unsigned)A32(6));
+    RET(AVIERR_FILECANTOPEN, 7);
+}
+static void x_AVIStreamInfoA(void) {
+    if (media_trace())
+        fprintf(stderr, "[media] AVIStreamInfoA(stream=%08X, info=%08X, size=%u)\n",
+                (unsigned)A32(0), (unsigned)A32(1), (unsigned)A32(2));
+    RET(AVIERR_FILECANTOPEN, 3);
+}
+static void x_AVIStreamGetFrameOpen(void) {
+    if (media_trace())
+        fprintf(stderr, "[media] AVIStreamGetFrameOpen(stream=%08X, wanted=%08X)\n",
+                (unsigned)A32(0), (unsigned)A32(1));
+    RET(0, 2);
+}
+static void x_AVIStreamGetFrame(void) {
+    if (media_trace())
+        fprintf(stderr, "[media] AVIStreamGetFrame(getter=%08X, pos=%u)\n",
+                (unsigned)A32(0), (unsigned)A32(1));
+    RET(0, 2);
+}
 static void x_AVIStreamGetFrameClose(void) { RET(0, 1); }
 
 /* MMRESULT timeGetSystemTime(MMTIME *pmmt, UINT cbmmt) */
@@ -171,28 +211,313 @@ static void x_timeGetSystemTime(void) {
     RET(0u, 2);
 }
 
-/* MIDI playback. No stream device for now: the game treats this as a no-driver
- * system and runs without music. */
+/* MIDI playback. The game opens a WINMM MIDI stream, fills two 0x800-byte
+ * MIDIHDR buffers and relies on MOM_DONE/MOM_POSITIONCB callbacks to refill
+ * them. The platform backend supplies the actual device. */
+#define MMSYSERR_NOERROR 0u
+#define MMSYSERR_ALLOCATED 4u
+#define MMSYSERR_INVALHANDLE 5u
 #define MMSYSERR_NODRIVER 6u
+#define MMSYSERR_INVALPARAM 11u
+#define MOM_DONE 0x3C9u
+#define MOM_POSITIONCB 0x3CAu
+#define MHDR_DONE 0x1u
+#define MHDR_PREPARED 0x2u
+#define MHDR_INQUEUE 0x4u
+#define CALLBACK_FUNCTION 0x00030000u
+#define CALLBACK_WINDOW 0x00010000u
+#define CALLBACK_EVENT 0x00050000u
+#define MIDI_HLE_STREAMS 4
+
+typedef struct {
+    int used;
+    uint32_t handle;
+    midi_host *host;
+    uint32_t callback;
+    uint32_t instance;
+    uint32_t callback_type;
+} midi_hle_stream;
+
+static midi_hle_stream g_midi_streams[MIDI_HLE_STREAMS];
+static uint32_t g_next_midi_handle = 0x4D490001u;
+
+static midi_hle_stream *midi_stream_find(uint32_t handle) {
+    for (int i = 0; i < MIDI_HLE_STREAMS; ++i) {
+        if (g_midi_streams[i].used && g_midi_streams[i].handle == handle)
+            return &g_midi_streams[i];
+    }
+    return NULL;
+}
+
+static void midi_event(void *user, unsigned msg, uint32_t header,
+                       uint32_t offset, uint32_t flags, uint32_t bytes) {
+    midi_hle_stream *s = (midi_hle_stream *)user;
+    static unsigned trace_count;
+    if (!s) return;
+    mach_enter();
+    if (!s->used) {
+        mach_leave();
+        return;
+    }
+    if (media_trace() && (msg != MOM_POSITIONCB || trace_count < 8u)) {
+        fprintf(stderr,
+                "[media] midi event msg=0x%X hdr=%08X offset=%u flags=%08X bytes=%u\n",
+                (unsigned)msg, (unsigned)header, (unsigned)offset,
+                (unsigned)flags, (unsigned)bytes);
+    }
+    ++trace_count;
+    if (header) {
+        if (msg == MOM_DONE) {
+            uint32_t guest_flags = MEM32(header + 0x10u);
+            guest_flags = (guest_flags & ~(MHDR_DONE | MHDR_INQUEUE)) |
+                          (flags & (MHDR_DONE | MHDR_INQUEUE));
+            MEM32(header + 0x10u) = guest_flags;
+        }
+        MEM32(header + 0x1Cu) = offset;
+        MEM32(header + 0x08u) = bytes;
+    }
+    if (s->callback_type == CALLBACK_FUNCTION) {
+        uint32_t args[5] = {s->handle, (uint32_t)msg, s->instance, header, 0};
+        hle_call_guest(s->callback, 5, args);
+    } else if (s->callback_type == CALLBACK_WINDOW) {
+        hle_post_message(s->callback, (uint32_t)msg, s->handle, header);
+    } else if (s->callback_type == CALLBACK_EVENT) {
+        hle_set_event(s->callback);
+    }
+    mach_leave();
+}
 
 static void x_midiOutGetDevCapsA(void) {
-    if (A32(1) && A32(2)) memset(hle_ptr(A32(1)), 0, A32(2));
-    RET(MMSYSERR_NODRIVER, 3);
+    uint32_t device = A32(0), caps = A32(1), size = A32(2);
+    midi_host_caps host_caps;
+    unsigned result = midi_host_dev_caps(device, &host_caps);
+    if (caps && size) {
+        memset(hle_ptr(caps), 0, size);
+        if (result == MMSYSERR_NOERROR) {
+            uint32_t copy = size < sizeof host_caps ? size : (uint32_t)sizeof host_caps;
+            memcpy(hle_ptr(caps), &host_caps, copy);
+        }
+    }
+    if (media_trace())
+        fprintf(stderr, "[media] midiOutGetDevCapsA(dev=%u, caps=%08X, size=%u) -> %u\n",
+                (unsigned)device, (unsigned)caps, (unsigned)size, (unsigned)result);
+    RET(result, 3);
 }
-static void x_midiOutSetVolume(void) { RET(MMSYSERR_NODRIVER, 2); }
-static void x_midiOutReset(void) { RET(MMSYSERR_NODRIVER, 1); }
-static void x_midiOutPrepareHeader(void) { RET(MMSYSERR_NODRIVER, 3); }
-static void x_midiOutUnprepareHeader(void) { RET(MMSYSERR_NODRIVER, 3); }
+
+static void x_midiOutSetVolume(void) {
+    midi_hle_stream *s = midi_stream_find(A32(0));
+    unsigned result = s ? midi_host_set_volume(s->host, A32(1)) : MMSYSERR_INVALHANDLE;
+    if (media_trace())
+        fprintf(stderr, "[media] midiOutSetVolume(dev=%08X, vol=%08X) -> %u\n",
+                (unsigned)A32(0), (unsigned)A32(1), (unsigned)result);
+    RET(result, 2);
+}
+
+static void x_midiOutReset(void) {
+    midi_hle_stream *s = midi_stream_find(A32(0));
+    unsigned result = s ? midi_host_reset(s->host) : MMSYSERR_INVALHANDLE;
+    if (media_trace())
+        fprintf(stderr, "[media] midiOutReset(dev=%08X) -> %u\n",
+                (unsigned)A32(0), (unsigned)result);
+    RET(result, 1);
+}
+
+static void x_midiOutPrepareHeader(void) {
+    uint32_t handle = A32(0), header = A32(1), size = A32(2);
+    midi_hle_stream *s = midi_stream_find(handle);
+    unsigned result = MMSYSERR_INVALHANDLE;
+    if (s && header && size >= 0x40u) {
+        uint32_t data = MEM32(header);
+        uint32_t length = MEM32(header + 4u);
+        uint32_t flags = MEM32(header + 0x10u);
+        uint32_t offset = MEM32(header + 0x1Cu);
+        uint32_t bytes = MEM32(header + 8u);
+        uint32_t out_flags = 0;
+        if (data && length) {
+            result = midi_host_prepare(s->host, header, hle_ptr(data), length,
+                                       flags, offset, bytes, &out_flags);
+            if (result == MMSYSERR_NOERROR) {
+                uint32_t guest_flags = MEM32(header + 0x10u);
+                guest_flags = (guest_flags & ~(MHDR_DONE | MHDR_PREPARED | MHDR_INQUEUE)) |
+                              (out_flags & (MHDR_DONE | MHDR_PREPARED | MHDR_INQUEUE));
+                MEM32(header + 0x10u) = guest_flags;
+            }
+        }
+    }
+    if (media_trace())
+        fprintf(stderr,
+                "[media] midiOutPrepareHeader(dev=%08X, hdr=%08X, size=%u) -> %u\n",
+                (unsigned)handle, (unsigned)header, (unsigned)size, (unsigned)result);
+    RET(result, 3);
+}
+
+static void x_midiOutUnprepareHeader(void) {
+    uint32_t handle = A32(0), header = A32(1), size = A32(2);
+    midi_hle_stream *s = midi_stream_find(handle);
+    unsigned result = s ? midi_host_unprepare(s->host, header) : MMSYSERR_INVALHANDLE;
+    if (result == MMSYSERR_NOERROR && header) {
+        uint32_t guest_flags = MEM32(header + 0x10u);
+        guest_flags &= ~(MHDR_DONE | MHDR_PREPARED | MHDR_INQUEUE);
+        MEM32(header + 0x10u) = guest_flags;
+    }
+    if (media_trace())
+        fprintf(stderr,
+                "[media] midiOutUnprepareHeader(dev=%08X, hdr=%08X, size=%u) -> %u\n",
+                (unsigned)handle, (unsigned)header, (unsigned)size, (unsigned)result);
+    RET(result, 3);
+}
+
 static void x_midiStreamOpen(void) {
-    if (A32(0)) MEM32(A32(0)) = 0;
-    RET(MMSYSERR_NODRIVER, 6);
+    uint32_t out = A32(0), device_ptr = A32(1), callback = A32(3);
+    uint32_t instance = A32(4), flags = A32(5);
+    midi_hle_stream *s = NULL;
+    for (int i = 0; i < MIDI_HLE_STREAMS; ++i) {
+        if (!g_midi_streams[i].used) {
+            s = &g_midi_streams[i];
+            break;
+        }
+    }
+    unsigned result = MMSYSERR_ALLOCATED;
+    if (s && out) {
+        unsigned device = device_ptr ? MEM32(device_ptr) : 0;
+        if (device >= midi_host_num_devs()) device = 0;
+        memset(s, 0, sizeof *s);
+        s->used = 1;
+        s->handle = g_next_midi_handle++;
+        s->callback = callback;
+        s->instance = instance;
+        s->callback_type = flags & 0x00070000u;
+        unsigned error = MMSYSERR_NODRIVER;
+        s->host = midi_host_open(device, midi_event, s, &error);
+        if (s->host) {
+            MEM32(out) = s->handle;
+            if (device_ptr) MEM32(device_ptr) = device;
+            result = MMSYSERR_NOERROR;
+        } else {
+            s->used = 0;
+            MEM32(out) = 0;
+            result = error;
+        }
+    }
+    if (media_trace())
+        fprintf(stderr,
+                "[media] midiStreamOpen(out=%08X, devid=%08X, cMidi=%u, cb=%08X, inst=%08X, flags=%08X) -> %u\n",
+                (unsigned)out, (unsigned)device_ptr, (unsigned)A32(2),
+                (unsigned)callback, (unsigned)instance, (unsigned)flags,
+                (unsigned)result);
+    RET(result, 6);
 }
-static void x_midiStreamClose(void) { RET(MMSYSERR_NODRIVER, 1); }
-static void x_midiStreamOut(void) { RET(MMSYSERR_NODRIVER, 3); }
-static void x_midiStreamPause(void) { RET(MMSYSERR_NODRIVER, 1); }
-static void x_midiStreamRestart(void) { RET(MMSYSERR_NODRIVER, 1); }
-static void x_midiStreamStop(void) { RET(MMSYSERR_NODRIVER, 1); }
-static void x_midiStreamProperty(void) { RET(MMSYSERR_NODRIVER, 3); }
+
+static void x_midiStreamClose(void) {
+    uint32_t handle = A32(0);
+    midi_hle_stream *s = midi_stream_find(handle);
+    unsigned result = s ? MMSYSERR_NOERROR : MMSYSERR_INVALHANDLE;
+    if (s) {
+        midi_host *host = s->host;
+        s->used = 0;
+        s->host = NULL;
+        /* Closing a software stream joins its audio thread, and a native
+         * WinMM close can deliver callbacks.  Release the guest machine while
+         * waiting so those callbacks can finish. */
+        hle_block_begin();
+        midi_host_close(host);
+        hle_block_end();
+    }
+    if (media_trace())
+        fprintf(stderr, "[media] midiStreamClose(stream=%08X) -> %u\n",
+                (unsigned)handle, (unsigned)result);
+    RET(result, 1);
+}
+
+static void x_midiStreamOut(void) {
+    uint32_t handle = A32(0), header = A32(1), size = A32(2);
+    midi_hle_stream *s = midi_stream_find(handle);
+    unsigned result = MMSYSERR_INVALHANDLE;
+    if (s && header && size >= 0x40u) {
+        uint32_t data = MEM32(header);
+        uint32_t length = MEM32(header + 4u);
+        uint32_t flags = MEM32(header + 0x10u);
+        uint32_t offset = MEM32(header + 0x1Cu);
+        uint32_t bytes = MEM32(header + 8u);
+        if (data && length) {
+            uint32_t out_flags = 0;
+            result = midi_host_out(s->host, header, hle_ptr(data), length,
+                                   flags, offset, bytes, &out_flags);
+            if (result == MMSYSERR_NOERROR) {
+                uint32_t guest_flags = MEM32(header + 0x10u);
+                guest_flags = (guest_flags & ~(MHDR_DONE | MHDR_PREPARED | MHDR_INQUEUE)) |
+                              (out_flags & (MHDR_DONE | MHDR_PREPARED | MHDR_INQUEUE));
+                MEM32(header + 0x10u) = guest_flags;
+            }
+        } else {
+            result = MMSYSERR_INVALPARAM;
+        }
+    }
+    if (media_trace())
+        fprintf(stderr,
+                "[media] midiStreamOut(stream=%08X, hdr=%08X, size=%u, data=%08X len=%u bytes=%u flags=%08X off=%u) -> %u\n",
+                (unsigned)handle, (unsigned)header, (unsigned)size,
+                (unsigned)(header ? MEM32(header) : 0),
+                (unsigned)(header ? MEM32(header + 4u) : 0),
+                (unsigned)(header ? MEM32(header + 8u) : 0),
+                (unsigned)(header ? MEM32(header + 0x10u) : 0),
+                (unsigned)(header ? MEM32(header + 0x1Cu) : 0),
+                (unsigned)result);
+    RET(result, 3);
+}
+
+static void x_midiStreamPause(void) {
+    midi_hle_stream *s = midi_stream_find(A32(0));
+    unsigned result = s ? midi_host_pause(s->host) : MMSYSERR_INVALHANDLE;
+    if (media_trace())
+        fprintf(stderr, "[media] midiStreamPause(stream=%08X) -> %u\n",
+                (unsigned)A32(0), (unsigned)result);
+    RET(result, 1);
+}
+
+static void x_midiStreamRestart(void) {
+    midi_hle_stream *s = midi_stream_find(A32(0));
+    unsigned result = s ? midi_host_restart(s->host) : MMSYSERR_INVALHANDLE;
+    if (media_trace())
+        fprintf(stderr, "[media] midiStreamRestart(stream=%08X) -> %u\n",
+                (unsigned)A32(0), (unsigned)result);
+    RET(result, 1);
+}
+
+static void x_midiStreamStop(void) {
+    midi_hle_stream *s = midi_stream_find(A32(0));
+    unsigned result = s ? midi_host_stop(s->host) : MMSYSERR_INVALHANDLE;
+    if (media_trace())
+        fprintf(stderr, "[media] midiStreamStop(stream=%08X) -> %u\n",
+                (unsigned)A32(0), (unsigned)result);
+    RET(result, 1);
+}
+
+static void x_midiStreamProperty(void) {
+    uint32_t handle = A32(0), property = A32(1);
+    midi_hle_stream *s = midi_stream_find(handle);
+    unsigned result = s ? midi_host_property(s->host, A32(2),
+                                             property ? MEM32(property) : 0,
+                                             property ? MEM32(property + 4u) : 0)
+                        : MMSYSERR_INVALHANDLE;
+    if (media_trace())
+        fprintf(stderr,
+                "[media] midiStreamProperty(stream=%08X, prop=%08X, flags=%08X, p1=%08X p2=%08X) -> %u\n",
+                (unsigned)handle, (unsigned)property, (unsigned)A32(2),
+                (unsigned)(property ? MEM32(property) : 0),
+                (unsigned)(property ? MEM32(property + 4u) : 0),
+                (unsigned)result);
+    RET(result, 3);
+}
+
+/* MCI is registered here so its calls can be traced (the default winmm shim
+ * would otherwise answer first). */
+static void x_mciSendCommandA(void) {
+    if (media_trace())
+        fprintf(stderr, "[media] mciSendCommandA(dev=%08X, msg=0x%X, flags=0x%X, param=%08X)\n",
+                (unsigned)A32(0), (unsigned)A32(1), (unsigned)A32(2), (unsigned)A32(3));
+    RET(1u, 4);   /* MCIERR_INVALID_DEVICE_ID / failure, as the default stub */
+}
 
 /* Audio Compression Manager.
  *
@@ -414,6 +739,7 @@ const win32hle_shim win32hle_extra[] = {
     {"midiStreamRestart", x_midiStreamRestart},
     {"midiStreamStop", x_midiStreamStop},
     {"midiStreamProperty", x_midiStreamProperty},
+    {"mciSendCommandA", x_mciSendCommandA},
     {"acmStreamOpen", x_acmStreamOpen},
     {"acmStreamPrepareHeader", x_acmStreamPrepareHeader},
     {"acmStreamConvert", x_acmStreamConvert},

@@ -1,0 +1,359 @@
+"""Command-line setup: extract a supported build from a user-supplied ISO."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path, PurePosixPath
+
+from .builds import (
+    BASE_EXE_NAME,
+    BASE_PLUGIN_NAMES,
+    GAME_CORE_FILES,
+    UPDATE_2_06B,
+    UPDATE_EXE_NAME,
+    UPDATE_GAME_FILES,
+    UPDATE_PLUGIN_NAMES,
+    UPDATE_RUNTIME_FILES,
+    identify_game_build,
+    identify_update,
+)
+from .iso import IsoTree, IsoTreeError
+from .mainz import MainZArchive, MainZError
+from .update import UpdateError, read_patch_file
+
+
+class SetupError(RuntimeError):
+    pass
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _safe_join(base: Path, relative: str) -> Path:
+    """Join a relative archive member to a base directory, rejecting traversal."""
+    relative = relative.replace("\\", "/")
+    posix = PurePosixPath(relative)
+    parts = [part for part in posix.parts if part not in ("", ".")]
+    if (
+        posix.is_absolute()
+        or ":" in relative
+        or not parts
+        or any(part == ".." for part in parts)
+    ):
+        raise SetupError(f"unsafe relative path in game data: {relative!r}")
+    return base.joinpath(*parts)
+
+
+def _write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _remove_managed_update_files(game_dir: Path) -> None:
+    for name in UPDATE_RUNTIME_FILES:
+        path = game_dir / name
+        if path.is_file() or path.is_symlink():
+            path.unlink()
+
+
+def _extract_iso_game_data(iso_path: Path, game_dir: Path) -> tuple[list[str], dict[str, str]]:
+    runtime_files: list[str] = []
+    core_hashes: dict[str, str] = {}
+    with IsoTree.open(iso_path) as tree:
+        for name in GAME_CORE_FILES:
+            if not tree.has(name):
+                raise SetupError(f"required game file is missing from the ISO: {name}")
+            item = tree.find(name)
+            destination = game_dir / name
+            tree.extract(item, destination)
+            runtime_files.append(name)
+            core_hashes[name] = sha256_file(destination)
+
+        intro_files = tree.files_under("intro")
+        if not intro_files:
+            raise SetupError("the ISO has no intro/ directory")
+        for item in intro_files:
+            destination = _safe_join(game_dir, item.path)
+            tree.extract(item, destination)
+            runtime_files.append(item.path.replace("\\", "/"))
+    return runtime_files, core_hashes
+
+
+def _extract_base_modules(
+    archive: MainZArchive,
+    destination: Path,
+    *,
+    allow_unknown: bool,
+    build_hashes: dict[str, str] | None,
+) -> list[dict[str, str]]:
+    """Extract the base exe/plugins from main.z for later static recompilation."""
+    result: list[dict[str, str]] = []
+    wanted = [BASE_EXE_NAME, *BASE_PLUGIN_NAMES]
+    for name in wanted:
+        if not archive.has(name):
+            raise SetupError(f"main.z does not contain required module: {name}")
+        data = archive.extract_path(name)
+        out = destination / name
+        _write_bytes(out, data)
+        digest = hashlib.sha256(data).hexdigest()
+        if build_hashes is not None and name in build_hashes:
+            expected = build_hashes[name]
+            if digest != expected and not allow_unknown:
+                raise SetupError(
+                    f"extracted {name} hash {digest} does not match the known "
+                    f"build ({expected})"
+                )
+        result.append({"path": name, "sha256": digest})
+    return result
+
+
+def _check_known_hashes(
+    actual: dict[str, str],
+    expected: dict[str, str],
+    label: str,
+    *,
+    allow_unknown: bool,
+) -> None:
+    mismatches = [
+        f"{name}: expected {expected[name]}, got {actual.get(name, 'missing')}"
+        for name in expected
+        if actual.get(name) != expected[name]
+    ]
+    if mismatches and not allow_unknown:
+        raise SetupError(
+            f"input does not match the known {label} build:\n  "
+            + "\n  ".join(mismatches)
+            + "\nUse --allow-unknown-build only for explicitly unsupported experiments."
+        )
+
+
+def _extract_update(
+    patch_path: Path,
+    game_dir: Path,
+    work_dir: Path,
+    *,
+    allow_unknown: bool,
+) -> tuple[dict[str, object], list[dict[str, str]]]:
+    payload = read_patch_file(patch_path, UPDATE_GAME_FILES)
+    missing = [
+        name for name in UPDATE_GAME_FILES if name.casefold() not in payload
+    ]
+    if missing:
+        raise SetupError(
+            "the supplied update is missing game files: " + ", ".join(missing)
+        )
+
+    runtime_hashes: dict[str, str] = {}
+    updater_hashes: dict[str, str] = {}
+    for name in UPDATE_GAME_FILES:
+        item = payload[name.casefold()]
+        digest = hashlib.sha256(item.data).hexdigest()
+        if name in UPDATE_RUNTIME_FILES:
+            runtime_hashes[name] = digest
+        else:
+            updater_hashes[name] = digest
+
+    all_hashes = {**runtime_hashes, **updater_hashes}
+    update_build = identify_update(all_hashes)
+    if update_build is None and not allow_unknown:
+        expected = dict(UPDATE_2_06B.file_hashes)
+        mismatches = [
+            f"{name}: expected {expected[name]}, got {all_hashes.get(name, 'missing')}"
+            for name in expected
+            if all_hashes.get(name) != expected[name]
+        ]
+        raise SetupError(
+            "the supplied update does not match the known 2.06B international "
+            "build:\n  " + "\n  ".join(mismatches)
+        )
+    if update_build is None:
+        print("[setup] WARNING: unknown update build; continuing by request")
+
+    update_label = update_build.label if update_build else "Unknown update build"
+
+    # The installer's loose runtime data (new cdf and registration/scrapbook BMPs).
+    for name in UPDATE_RUNTIME_FILES:
+        _write_bytes(_safe_join(game_dir, name), payload[name.casefold()].data)
+
+    # Code inputs for the later recompilation stage.  These are user-supplied
+    # binaries and are kept under work/, never under the published source tree.
+    modules_dir = work_dir / "original" / "2.06b"
+    modules: list[dict[str, str]] = []
+    for name in (UPDATE_EXE_NAME, *UPDATE_PLUGIN_NAMES):
+        item = payload[name.casefold()]
+        _write_bytes(_safe_join(modules_dir, name), item.data)
+        modules.append({"path": name, "sha256": hashlib.sha256(item.data).hexdigest()})
+
+    info: dict[str, object] = {
+        "label": update_label,
+        "code": update_build.code if update_build else "unknown",
+        "files": {name: hashlib.sha256(payload[name.casefold()].data).hexdigest()
+                  for name in UPDATE_GAME_FILES},
+    }
+    return info, modules
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Extract a supported LEGO Chess installation from a user-supplied ISO. "
+            "No game data is downloaded or stored in this repository."
+        )
+    )
+    parser.add_argument("--iso", required=True, type=Path, help="path to LEGO Chess ISO")
+    parser.add_argument(
+        "--patch",
+        type=Path,
+        help="path to Upgrade206b_int.exe or the ZIP that contains it",
+    )
+    parser.add_argument(
+        "--game-dir",
+        type=Path,
+        default=Path("game"),
+        help="directory for extracted runtime data (default: game)",
+    )
+    parser.add_argument(
+        "--work-dir",
+        type=Path,
+        default=Path("work"),
+        help="directory for extracted original modules and build metadata (default: work)",
+    )
+    parser.add_argument(
+        "--allow-unknown-build",
+        action="store_true",
+        help="proceed with an unverified/unsupported ISO or update build",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    iso_path = args.iso
+    game_dir = args.game_dir
+    work_dir = args.work_dir
+
+    if not iso_path.is_file():
+        print(f"error: ISO not found: {iso_path}", file=sys.stderr)
+        return 2
+    if args.patch is not None and not args.patch.is_file():
+        print(f"error: update file not found: {args.patch}", file=sys.stderr)
+        return 2
+
+    try:
+        game_dir.mkdir(parents=True, exist_ok=True)
+        work_dir.mkdir(parents=True, exist_ok=True)
+        _remove_managed_update_files(game_dir)
+
+        print(f"[setup] opening {iso_path}")
+        runtime_files, core_hashes = _extract_iso_game_data(iso_path, game_dir)
+        print(f"[setup] extracted {len(runtime_files)} runtime files")
+
+        game_build = identify_game_build(core_hashes)
+        if game_build is None:
+            if not args.allow_unknown_build:
+                details = "\n  ".join(
+                    f"{name}: {digest}" for name, digest in sorted(core_hashes.items())
+                )
+                raise SetupError(
+                    "the ISO does not match a known supported build. Extracted "
+                    "files are left in place for inspection.\nCore hashes:\n  "
+                    + details
+                )
+            game_label = "Unknown game build"
+            game_code = "unknown"
+            print("[setup] WARNING: unknown game build; continuing by request")
+        else:
+            game_label = game_build.label
+            game_code = game_build.code
+            print(f"[setup] detected {game_build.language} build: {game_build.label}")
+
+        archive = MainZArchive.from_path(game_dir / "main.z")
+        base_dir = work_dir / "original" / "base"
+        base_expected: dict[str, str] | None = None
+        if game_build is not None:
+            base_expected = {
+                BASE_EXE_NAME: game_build.base_exe_sha256,
+                **game_build.base_plugin_hashes,
+            }
+        base_modules = _extract_base_modules(
+            archive,
+            base_dir,
+            allow_unknown=args.allow_unknown_build,
+            build_hashes=base_expected,
+        )
+        print(f"[setup] extracted {len(base_modules)} base modules to {base_dir}")
+
+        update_info: dict[str, object] | None = None
+        selected: dict[str, object]
+        if args.patch is not None:
+            update_info, update_modules = _extract_update(
+                args.patch,
+                game_dir,
+                work_dir,
+                allow_unknown=args.allow_unknown_build,
+            )
+            print(f"[setup] applied update: {update_info['label']}")
+            selected = {
+                "label": update_info["label"],
+                "exe": {"path": "original/2.06b/" + UPDATE_EXE_NAME,
+                        "sha256": next(
+                            item["sha256"] for item in update_modules
+                            if item["path"] == UPDATE_EXE_NAME
+                        )},
+                "plugins": [
+                    {"path": "original/2.06b/" + item["path"],
+                     "sha256": item["sha256"]}
+                    for item in update_modules
+                    if item["path"] in UPDATE_PLUGIN_NAMES
+                ],
+            }
+        else:
+            print("[setup] no update supplied; selecting base 1.0 code")
+            selected = {
+                "label": game_label,
+                "exe": {"path": "original/base/" + BASE_EXE_NAME,
+                        "sha256": next(
+                            item["sha256"] for item in base_modules
+                            if item["path"] == BASE_EXE_NAME
+                        )},
+                "plugins": [
+                    {"path": "original/base/" + item["path"],
+                     "sha256": item["sha256"]}
+                    for item in base_modules
+                    if item["path"] in BASE_PLUGIN_NAMES
+                ],
+            }
+
+        manifest = {
+            "tool": "legochess_setup",
+            "schema": 1,
+            "iso": {"file": iso_path.name, "files": core_hashes},
+            "game_build": {
+                "code": game_code,
+                "label": game_label,
+                "runtime_files": sorted(set(runtime_files)),
+            },
+            "base_modules": base_modules,
+            "update": update_info,
+            "selected_baseline": selected,
+        }
+        manifest_path = work_dir / "extracted.json"
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        print(f"[setup] wrote {manifest_path}")
+        print(f"[setup] selected baseline: {selected['label']}")
+        return 0
+    except (SetupError, IsoTreeError, MainZError, UpdateError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

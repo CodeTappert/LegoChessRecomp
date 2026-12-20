@@ -1,0 +1,24 @@
+# User-supplied game data; never commit these.
+/game/
+/work/
+/build/
+*.iso
+*.ISO
+*.7z
+*.zip
+*.exe
+*.dll
+*.res
+*.z
+*.cdf
+*.bmp
+*.tga
+*.wav
+*.avi
+*.mid
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/

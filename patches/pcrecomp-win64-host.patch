@@ -132,7 +132,7 @@ index b4bd7b8..8e9f8ce 100644
      RET(va, 2);
  }
 diff --git a/runtime/win32hle/user32.c b/runtime/win32hle/user32.c
-index 86ff7a4..ec23a5b 100644
+index 86ff7a4..67a39b6 100644
 --- a/runtime/win32hle/user32.c
 +++ b/runtime/win32hle/user32.c
 @@ -152,6 +152,43 @@ static void set_focus(uint32_t h);
@@ -213,8 +213,8 @@ index 86ff7a4..ec23a5b 100644
 +                  "transformed=%u,%u af0c=%08X af4c=%08X af80=%08X p653c44=%08X "
 +                  "b36c=%08X b9a4=%08X b03c=%08X b070=%08X reads=%d",
 +                  (unsigned)vk, down ? "DOWN" : "UP", sx, sy,
-+                  (int)(int16_t)MEM16(0x48BE00),
 +                  (int)(int16_t)MEM16(0x48BE04),
++                  (int)(int16_t)MEM16(0x48BE00),
 +                  (unsigned)MEM8(0x55737C),
 +                  (unsigned)MEM16(0x557370), (unsigned)MEM16(0x557372),
 +                  MEM32(0x48AF0C), MEM32(0x48AF4C), MEM32(0x48AF80),
@@ -239,8 +239,8 @@ index 86ff7a4..ec23a5b 100644
 +                      "af0c=%08X af4c=%08X af80=%08X p653c44=%08X "
 +                      "b36c=%08X b9a4=%08X b03c=%08X b070=%08X reads=%d",
 +                      vk == 0x78 ? "FAIL" : "OK",
-+                      (int)(int16_t)MEM16(0x48BE00),
 +                      (int)(int16_t)MEM16(0x48BE04),
++                      (int)(int16_t)MEM16(0x48BE00),
 +                      (unsigned)MEM16(0x557370), (unsigned)MEM16(0x557372),
 +                      (unsigned)MEM8(0x55737C),
 +                      MEM32(0x48AF0C), MEM32(0x48AF4C), MEM32(0x48AF80),
@@ -273,8 +273,8 @@ index 86ff7a4..ec23a5b 100644
 +                      "af0c=%08X af4c=%08X af80=%08X p653c44=%08X "
 +                      "b36c=%08X b9a4=%08X b03c=%08X b070=%08X reads=%d",
 +                      (unsigned)vk, high ? "DOWN" : "UP",
-+                      (int)(int16_t)MEM16(0x48BE00),
 +                      (int)(int16_t)MEM16(0x48BE04),
++                      (int)(int16_t)MEM16(0x48BE00),
 +                      (unsigned)MEM16(0x557370), (unsigned)MEM16(0x557372),
 +                      (unsigned)MEM8(0x55737C),
 +                      MEM32(0x48AF0C), MEM32(0x48AF4C), MEM32(0x48AF80),

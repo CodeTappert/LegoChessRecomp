@@ -121,3 +121,41 @@ if(LEGOCHESS_BUILD_HOST_TESTS)
         endif()
     endforeach()
 endif()
+
+# Optional game-host target. Generated C is always made from the user's own
+# executable and is not part of this repository.
+set(LEGOCHESS_RECOMP_DIR "" CACHE PATH
+    "Directory containing generated recomp_*.c (for example work/en/recomp)")
+
+if(LEGOCHESS_RECOMP_DIR)
+    file(GLOB LEGOCHESS_RECOMP_SOURCES CONFIGURE_DEPENDS
+        "${LEGOCHESS_RECOMP_DIR}/recomp_*.c")
+    if(NOT LEGOCHESS_RECOMP_SOURCES)
+        message(FATAL_ERROR
+            "LEGOCHESS_RECOMP_DIR is set but contains no recomp_*.c: "
+            "${LEGOCHESS_RECOMP_DIR}")
+    endif()
+
+    add_executable(legochess_recomp
+        src/host_main.c
+        ${LEGOCHESS_RECOMP_SOURCES}
+    )
+    target_include_directories(legochess_recomp PRIVATE "${LEGOCHESS_RECOMP_DIR}")
+    target_link_libraries(legochess_recomp PRIVATE pcrecomp_hle)
+
+    # Generated functions call each other without per-TU prototypes, so force
+    # in the generated declaration header. Keep generated code unoptimised for
+    # fast bring-up iterations; the runtime stays optimised.
+    set_source_files_properties(${LEGOCHESS_RECOMP_SOURCES} PROPERTIES
+        COMPILE_OPTIONS "-include;${LEGOCHESS_RECOMP_DIR}/recomp_funcs.h;-O0"
+    )
+
+    if(WIN32)
+        add_custom_command(TARGET legochess_recomp POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:SDL2::SDL2>" "$<TARGET_FILE_DIR:legochess_recomp>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:SDL2_ttf::SDL2_ttf>" "$<TARGET_FILE_DIR:legochess_recomp>"
+        )
+    endif()
+endif()

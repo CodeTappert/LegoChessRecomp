@@ -15,8 +15,11 @@ and `work/` directories.
 - **x64 host spike:** pcrecomp's portable win32hle runtime builds and runs as a
   64-bit Windows executable with the based guest-memory model. Core world/input/
   sound self-tests pass. See [docs/X64_HOST.md](docs/X64_HOST.md).
-- **Next:** integrate generated game code with that host, add the import layer,
-  first message pump, then the software renderer as a correctness reference.
+- **Game host target:** the generated 2.06B C now links with the x64 runtime
+  into a first `legochess_recomp.exe` target (28 MB, MinGW x64). It starts and
+  parses its command line; a permissive game boot has not yet been run.
+- **Next:** run the first permissive boot, implement/fix the first missing Win32
+  imports, and then bring up the software renderer as a correctness reference.
 - The shared code target for all three languages is the official 2.06B
   executable. The localized 1.0 executables differ; the 2.06B updater is
   international and installs the same executable/plugins for every language.
@@ -113,7 +116,20 @@ ctest --test-dir build/host-x64 --output-on-failure
 
 At this stage this produces the reusable `pcrecomp_hle` runtime and four
 upstream smoke tests (`win32hle_selftest`, `ddraw_selftest`, `dinput_selftest`,
-`dsound_selftest`). The game-specific host executable is not wired up yet.
+`dsound_selftest`).
+
+To link the generated game C, run pcrecomp's 32-bit PE pipeline on the user's
+2.06B executable and point CMake at the output directory:
+
+```powershell
+cmake -S . -B build/host-x64 ... -DLEGOCHESS_RECOMP_DIR=C:\path\to\work\en\recomp
+cmake --build build/host-x64 --target legochess_recomp
+build/host-x64/legochess_recomp.exe --exe "work/en/original/2.06b/Lego Chess.exe" `
+  --data game/en --headless
+```
+
+The exact lift command still needs to be wrapped in the setup script. The host
+has not yet been run through a game boot.
 
 ## Repository layout
 
@@ -153,7 +169,8 @@ work/<lang>/extracted.json   extraction manifest (ignored)
   not a Direct3D translation layer.
 - The x64 target uses a based guest-memory model, preserving the original
   32-bit guest addresses inside a 4 GB arena. The runtime's x64 Windows build is
-  validated; the game-specific host and import layer are not implemented yet.
+  validated, and a first generated-code host executable now links. A successful
+  game boot and the import layer are still to come.
 
 ## License
 

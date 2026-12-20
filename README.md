@@ -15,21 +15,22 @@ and `work/` directories.
   archives, the `intro/` movies, the localized UI text table from the disc's
   `_SETUP.LIB`, and the 2.06B update overlay. English, German and Italian 1.0
   discs are identified by their core-data hashes.
-- **Windows x64 host boots:** the generated 2.06B executable and lifted software
-  renderer plugin run in the x64 win32hle host. The tested 2.06B boot passes the
-  CD check, initializes the renderer and menu assets, loads the UI string table,
-  and remains running headless without a message box for all three language data
-  sets. No unresolved imports were observed. The host can select the language
-  reported by `GetSystemDefaultLangID`.
-- **Still intermediate:** the graphics path is the original software renderer
-  plugin running over pcrecomp's HLE DirectDraw. It is a bring-up reference, not
-  the final renderer. The port still needs a native OpenGL/Vulkan backend, real
-  4-bit ADPCM decoding, MIDI music, AVI intro playback, visible screen/input
-  validation, and a Linux host.
+- **Windows x64 host boots and renders natively:** the generated 2.06B executable
+  runs in the x64 win32hle host with a native OpenGL renderer registered through
+  the game's KLib plugin interface. No retail DirectX, Glide or software
+  renderer plugin is installed or loaded. The renderer implements the KLib
+  polygon and triangle primitives, which restores the full main-menu room, its
+  3D objects, the Story game map and the Story game board. The tested 2.06B boot
+  passes the CD check, loads the UI string table and runs in English; setup and
+  host language selection support German and Italian data sets.
+- **Still in progress:** the audio path still has bring-up stubs for 4-bit ADPCM
+  decoding, MIDI music and AVI intro playback. Full chess gameplay and save/load
+  validation, automatic language selection from the extraction manifest, and
+  the Linux host target remain.
 - The shared code target for all three languages is the official 2.06B
   executable. The localized 1.0 executables differ; 2.06B is international and
-  installs the same executable and plugins for every language. Language
-  differences live in the game data archives and the localized UI text table.
+  installs the same executable for every language. Language differences live in
+  the game data archives and the localized UI text table.
 
 See [docs/X64_HOST.md](docs/X64_HOST.md) for the current bring-up findings.
 
@@ -96,12 +97,12 @@ The extractor:
 - verifies the known core-file hashes and reports the detected language/build;
 - extracts the localized base `Lego Chess.exe` and renderer DLLs from `main.z`
   into `<work-dir>/original/base/`;
-- when supplied, extracts the 2.06B executable/plugins into
-  `<work-dir>/original/2.06b/`, and installs the 2.06B executable, the software
-  renderer plugin, `puzzles2.cdf` and the registration/scrapbook BMPs into
-  `<game-dir>`;
-- deliberately leaves the DirectX and Glide plugin DLLs out of `<game-dir>`.
-  Those wrappers are not part of the port. Their extracted copies remain under
+- when supplied, extracts the 2.06B executable and plugins into
+  `<work-dir>/original/2.06b/`, and installs the 2.06B executable,
+  `puzzles2.cdf` and the registration/scrapbook BMPs into `<game-dir>`;
+- deliberately leaves the DirectX, Glide and Software renderer plugin DLLs out
+  of `<game-dir>`. The host supplies the native OpenGL driver, so none of those
+  retail renderer plugins are needed. Their extracted copies remain under
   `<work-dir>/original/` for reference;
 - handles the case difference between the 1.0 `*_PlugIn.dll` and 2.06B
   `*_Plugin.dll` names when overlaying the update;
@@ -117,7 +118,8 @@ The command fails closed on an unsupported ISO or update unless
 
 The Windows host uses the pcrecomp runtime, pinned as a submodule at
 `third_party/pcrecomp` (`5c61db4c98cded9c79acb5ff98dea9b907527f4b`). The host
-needs a small runtime patch for lifted renderer DLLs and MinGW data linkage:
+needs a small runtime patch for the host-supplied virtual OpenGL module and
+MinGW data linkage:
 
 ```powershell
 git submodule update --init --recursive
@@ -140,50 +142,51 @@ ctest --test-dir build/host-x64 --output-on-failure
 That produces the reusable `pcrecomp_hle` runtime and four upstream smoke tests
 (`win32hle_selftest`, `ddraw_selftest`, `dinput_selftest`, `dsound_selftest`).
 
-Lift the user-supplied 2.06B executable and software renderer plugin with
-pcrecomp's tools. The driver performs pcrecomp's normal discovery plus missing
-entry-point recovery. It also scans for function pointers materialized by `lea`,
-which the stock recovery pass does not inspect:
+Lift the user-supplied 2.06B executable with pcrecomp's tools. The driver
+performs pcrecomp's normal discovery plus missing entry-point recovery. It also
+scans for function pointers materialized by `lea`, which the stock recovery pass
+does not inspect. The retail renderer plugins are analyzed separately but are
+not linked into the native host:
 
 ```powershell
 pip install -r requirements-lift.txt
 
 python tools/lift_game.py --exe "work/en/original/2.06b/Lego Chess.exe" `
   --out work/en/recomp
-python tools/lift_game.py --exe "work/en/original/2.06b/KLIB_Software_Plugin.dll" `
-  --out work/en/recomp_software
 ```
 
 The tool writes a `recomp_manifest.json` next to the generated C listing the
 source hash, function count and automatically recovered entry points. Link the
-generated modules into the host by pointing CMake at both output directories:
+generated engine module into the host by pointing CMake at its output
+directory:
 
 ```powershell
 cmake -S . -B build/host-x64 -G Ninja `
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc `
   "-DCMAKE_PREFIX_PATH=C:\deps\SDL2-2.32.10\x86_64-w64-mingw32;C:\deps\SDL2_ttf-2.24.0\x86_64-w64-mingw32" `
-  "-DLEGOCHESS_RECOMP_DIR=C:/path/to/work/en/recomp" `
-  "-DLEGOCHESS_EXTRA_RECOMP_DIRS=C:/path/to/work/en/recomp_software"
+  "-DLEGOCHESS_RECOMP_DIR=C:/path/to/work/en/recomp"
 cmake --build build/host-x64 --target legochess_recomp
 ```
 
-Run the current bring-up host from the game data directory:
+Run the native host from the game data directory. The `--opengl` flag creates
+the SDL/OpenGL window and registers the host's virtual OpenGL KLib plugin; no
+retail renderer plugin or `--preload` is needed:
 
 ```powershell
 build/host-x64/legochess_recomp.exe `
   --exe "game/en/Lego Chess.exe" `
   --data game/en `
-  --preload "game/en/KLIB_Software_Plugin.dll" `
-  --headless
+  --opengl
 
-# German and Italian use the same executable/plugin with localized data.
+# German and Italian use the same executable with localized data.
 build/host-x64/legochess_recomp.exe --exe "game/de/Lego Chess.exe" `
-  --data game/de --preload "game/de/KLIB_Software_Plugin.dll" `
-  --headless --language de
+  --data game/de --opengl --language de
 build/host-x64/legochess_recomp.exe --exe "game/it/Lego Chess.exe" `
-  --data game/it --preload "game/it/KLIB_Software_Plugin.dll" `
-  --headless --language it
+  --data game/it --opengl --language it
 ```
+
+For a windowless host smoke test, add `--headless` with `--opengl`; the engine
+driver setup and game logic run without presenting a window.
 
 `--language` accepts `en`, `de` or `it`; `--langid` accepts any 16-bit Windows
 LANGID (for example `0x0407`). The host overrides `GetSystemDefaultLangID`
@@ -192,16 +195,17 @@ language.
 
 ### Current limitations
 
-- The graphics path still loads the original `KLIB_Software_Plugin.dll` and uses
-  pcrecomp's HLE DirectDraw. It is a correctness reference only. The final target
-  is a native OpenGL backend behind the game's KLIB renderer interface (the game
-  already probes for `KLIB_OpenGL_PlugIn.dll`).
+- The native renderer handles the KLib polygon slots and the single-triangle
+  primitive (slot 0x74). The strip/fan slots 0x78/0x7C are not implemented; they
+  were not exercised by the tested menus. Chromakey edge cases and some
+  alpha/depth ordering still need validation against more scenes.
 - Audio Compression Manager conversion is a bring-up stub: it reports success
   without decoding 4-bit ADPCM. MIDI has no output device, and AVI intro playback
   deliberately fails so startup can continue. Sound effects/music and intros are
   not yet real.
-- The tested boot is headless. Screen presentation and interactive input still
-  need validation.
+- Profile creation, camera panning, Story game selection and the Story game
+  board have been exercised with synthetic input. Actual chess gameplay, piece
+  movement, save/load and full keyboard/mouse behavior still need validation.
 - Language selection is a host option; the extraction manifest records the
   language, but there is no launcher yet that passes it automatically.
 - The Linux host target has not been built.
@@ -242,27 +246,31 @@ game/<lang>/                complete installed game data (ignored)
 work/<lang>/original/base/   localized base 1.0 exe and renderer DLLs (ignored)
 work/<lang>/original/2.06b/  2.06B exe and renderer DLLs (ignored)
 work/<lang>/recomp/          generated main-executable C (ignored)
-work/<lang>/recomp_software/ generated software-plugin C (ignored)
+work/<lang>/recomp_software/ generated software-plugin C (ignored reference, not linked)
 work/<lang>/extracted.json   extraction manifest (ignored)
 ```
 
 ## Design notes
 
-- The 2.06B executable and renderer plugins lift with
+- The 2.06B executable lifts with
   [pcrecomp](https://github.com/sp00nznet/pcrecomp). The lift driver adds the
   missing alternate entry points, including ones stored through `lea`, so the
   generated dispatch table covers function-pointer targets inside existing
-  bodies.
-- The renderer is isolated behind the game's dynamically loaded KLIB plugin
-  interface. The intended renderer is a new OpenGL backend (Vulkan optional),
-  not a Direct3D translation layer.
+  bodies. The retail renderer plugins remain analysis references and are not
+  linked into the host.
+- The native renderer is registered through the game's dynamically loaded KLIB
+  plugin interface by the host's virtual `KLIB_OpenGL_PlugIn.dll`. It implements
+  the KLib driver slots directly and draws with OpenGL, with no DirectDraw,
+  Direct3D or Glide translation layer. Note that the engine's triangle primitive
+  (slot 0x74) has a different argument structure from the polygon variants.
 - The x64 target uses a based guest-memory model, preserving the original
   32-bit guest addresses inside a 4 GB arena.
 - The game's UI text table comes from `_SETUP.LIB`, which is itself an
   InstallShield-compressed archive. This is also where localized setup strings
   come from, so the extraction path is language-specific automatically.
-- The setup deliberately excludes the DirectX and Glide renderer libraries from
-  the runtime directory, even though they are present on the retail discs.
+- The setup deliberately excludes the DirectX, Glide and Software renderer
+  libraries from the runtime directory, even though they are present on the
+  retail discs; the host supplies the OpenGL driver.
 
 ## License
 

@@ -257,10 +257,10 @@ def _extract_update(
     for name in UPDATE_RUNTIME_FILES:
         _write_bytes(_safe_join(game_dir, name), payload[name.casefold()].data)
 
-    # Patch the runtime code image and the supported reference renderer.  The
-    # DirectX/Glide DLLs are deliberately not installed (see
-    # RUNTIME_UPDATE_PLUGIN_NAMES); their original files remain under work/ for
-    # future reference.
+    # Patch the runtime executable.  No retail renderer plugin is installed:
+    # the DirectX/Glide/Software DLLs are deliberately excluded (see
+    # RUNTIME_UPDATE_PLUGIN_NAMES) and the host supplies the OpenGL driver.
+    # Their original files remain under work/ for reference.
     for name in (UPDATE_EXE_NAME, *RUNTIME_UPDATE_PLUGIN_NAMES):
         _remove_case_insensitive(game_dir, name)
         _write_bytes(game_dir / name, payload[name.casefold()].data)

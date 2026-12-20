@@ -17,11 +17,13 @@ GAME_CORE_FILES = ("main.z", "pirates.res", "western.res", "tutorial.res")
 SETUP_LIB_NAME = "_SETUP.LIB"
 SETUP_TEXT_ENTRY = "Text.txt"
 RUNTIME_TEXT_NAME = "text.txt"
-# The port must not use the DirectX or Glide renderers.  Their DLLs are left
-# out of the runtime directory even though the retail install contains them.
+# The native OpenGL renderer lives in the host.  No retail renderer plugin is
+# installed into the runtime directory: DirectX and Glide are unsupported
+# wrappers, and the software plugin is only a development/reference backend.
 UNUSED_RENDERER_PLUGIN_NAMES = frozenset({
     "klib_directx_plugin.dll",
     "klib_glide_plugin.dll",
+    "klib_software_plugin.dll",
 })
 BASE_EXE_NAME = "Lego Chess.exe"
 BASE_PLUGIN_NAMES = (
@@ -36,12 +38,12 @@ UPDATE_PLUGIN_NAMES = (
     "KLIB_Glide_Plugin.dll",
     "KLIB_Software_Plugin.dll",
 )
-# Intermediate renderer bring-up.  The DirectX/Glide plugins stay in work/ for
-# reference but are never installed into the runtime game directory because the
-# port must not use those wrappers.  A native OpenGL plugin will replace this
-# software-renderer reference backend later.
-RUNTIME_UPDATE_PLUGIN_NAMES = ("KLIB_Software_Plugin.dll",)
-RUNTIME_BASE_PLUGIN_NAMES = ("KLIB_Software_PlugIn.dll",)
+# The engine loads the native OpenGL renderer from the host's virtual OpenGL
+# module, so no retail renderer DLL is installed into the runtime directory.
+# The original DirectX/Glide/Software plugin DLLs remain under
+# work/<lang>/original for analysis only.
+RUNTIME_UPDATE_PLUGIN_NAMES = ()
+RUNTIME_BASE_PLUGIN_NAMES = ()
 UPDATE_RUNTIME_FILES = (
     "puzzles2.cdf",
     "reg1.bmp",

@@ -97,7 +97,6 @@ class SetupDataTests(unittest.TestCase):
                     "Text.txt",
                     "keep.txt",
                     "dir/nested.txt",
-                    "KLIB_Software_Plugin.dll",
                 ],
             )
             self.assertEqual((game_dir / "keep.txt").read_bytes(), _PAYLOAD)
@@ -106,7 +105,7 @@ class SetupDataTests(unittest.TestCase):
             self.assertFalse(
                 (game_dir / "V1 Glide Plugin" / "KLIB_Glide_PlugIn.dll").exists()
             )
-            self.assertTrue((game_dir / "KLIB_Software_Plugin.dll").exists())
+            self.assertFalse((game_dir / "KLIB_Software_Plugin.dll").exists())
 
 
 if __name__ == "__main__":

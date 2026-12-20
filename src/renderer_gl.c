@@ -1,15 +1,17 @@
 /*
  * Native renderer bridge for the KLib driver interface.
  *
- * The 2.06B engine probes for KLIB_OpenGL_PlugIn.dll after it has registered
- * the software driver.  Our host registers that module as a virtual HLE module;
- * its KLIB_OpenGL_HookDll export resolves to the shim below.  The shim replaces
- * the function table of the already-registered software driver with native
- * OpenGL bridge functions and returns failure, so the engine keeps that driver
- * registration while every subsequent render call lands in this file.
+ * The 2.06B engine probes for KLIB_OpenGL_PlugIn.dll as one of its KLib
+ * plugins.  Our host registers that module as a virtual HLE module; its
+ * KLIB_OpenGL_HookDll export resolves to the shim below.  When no earlier
+ * graphics plugin loaded (the shipping configuration), this hook owns driver
+ * slot 0, registers a native mode/driver descriptor, and returns success.
+ * The engine then selects this driver and routes every frame, texture, input
+ * and mode call through the native OpenGL implementation in this file.
  *
- * This first stage logs the driver calls and returns success-shaped values.
- * The OpenGL implementation is added incrementally behind the same interface.
+ * A legacy bring-up path remains for local comparisons: if the software plugin
+ * was loaded first, the hook replaces that driver's function table and returns
+ * failure so its existing registration stays alive.
  */
 
 #include <stdint.h>
@@ -66,6 +68,7 @@ static uint32_t g_frame_number;
 static GLenum g_depth_func = GL_LEQUAL;
 static int g_registered;
 static int g_active;
+static int g_native_driver;
 static int g_verbose = -1;
 
 static int verbose(void) {
@@ -83,6 +86,12 @@ static int g_vertex_dumps[11];
 static int dump_enabled(void) {
     static int value = -1;
     if (value < 0) value = getenv("LEGOCHESS_GL_DUMP") ? 1 : 0;
+    return value;
+}
+
+static int trace_tri(void) {
+    static int value = -1;
+    if (value < 0) value = getenv("LEGOCHESS_GL_TRACE_TRI") ? 1 : 0;
     return value;
 }
 
@@ -280,6 +289,119 @@ static void gl_update_view(void) {
 
 static float guest_float(uint32_t va);
 
+static void dump_modes_and_drivers(const char *where, uint32_t callbacks) {
+    uint32_t mode_base, driver_base, mode_count, driver_count;
+    if (!getenv("LEGOCHESS_GL_MODEDUMP")) return;
+    mode_base = MEM32(callbacks + 16);    /* callback[4] */
+    driver_base = MEM32(callbacks + 32);  /* callback[8] */
+    mode_count = mode_base ? MEM32(mode_base) : 0;
+    driver_count = driver_base ? MEM32(driver_base) : 0;
+    fprintf(stderr,
+            "[mode-dump] %s callbacks=%08X mode_base=%08X modes=%u "
+            "driver_base=%08X drivers=%u selected_mode=%u selected_driver=%u "
+            "callback48BAAC=%08X plugin_count=%u\n",
+            where, (unsigned)callbacks, (unsigned)mode_base, (unsigned)mode_count,
+            (unsigned)driver_base, (unsigned)driver_count,
+            (unsigned)MEM32(0x6F5524), (unsigned)MEM32(0x6F3FE4),
+            (unsigned)MEM32(0x48BAAC), (unsigned)MEM32(callbacks + 12));
+    for (uint32_t i = 0; i < mode_count && i < 16; ++i) {
+        fprintf(stderr, "[mode-dump] mode[%u]:", (unsigned)i);
+        for (int j = 0; j < 18; ++j) {
+            fprintf(stderr, " %08X",
+                    (unsigned)MEM32(0x6F556Cu + i * 0x48u + (uint32_t)j * 4u));
+        }
+        fprintf(stderr, "\n");
+    }
+    for (uint32_t i = 0; i < driver_count && i < 16; ++i) {
+        fprintf(stderr, "[mode-dump] driver[%u]:", (unsigned)i);
+        for (int j = 0; j < 20; ++j) {
+            fprintf(stderr, " %08X",
+                    (unsigned)MEM32(0x6F4028u + i * 0x50u + (uint32_t)j * 4u));
+        }
+        fprintf(stderr, "\n");
+    }
+    fprintf(stderr, "[mode-dump] raw mode area:");
+    for (uint32_t i = 0; i < 0x110u / 4u; ++i) {
+        fprintf(stderr, " %08X", (unsigned)MEM32(mode_base + i * 4u));
+    }
+    fprintf(stderr, "\n");
+    fprintf(stderr, "[mode-dump] raw driver area:");
+    for (uint32_t i = 0; i < 0x110u / 4u; ++i) {
+        fprintf(stderr, " %08X", (unsigned)MEM32(driver_base + i * 4u));
+    }
+    fprintf(stderr, "\n");
+}
+
+static void guest_zero(uint32_t va, size_t size) {
+    if (va && size) memset(hle_ptr(va), 0, size);
+}
+
+static void guest_write_cstr(uint32_t va, const char *text, size_t capacity) {
+    char *dst;
+    size_t length;
+
+    if (!va || capacity == 0) return;
+    dst = (char *)hle_ptr(va);
+    length = strlen(text);
+    if (length >= capacity) length = capacity - 1;
+    memset(dst, 0, capacity);
+    memcpy(dst, text, length);
+    dst[length] = '\0';
+}
+
+/* The engine's TCA lookup expects the same two 16-bit formats that the
+ * software driver registered.  Descriptors are [bpp, flags, alpha bits/mask/
+ * shift, red bits/mask/shift, green bits/mask/shift, blue bits/mask/shift]. */
+static void register_texture_formats(void) {
+    static const uint32_t formats[2][14] = {
+        {0x00000000u, 0x00000010u, 0x00000000u, 0x00000000u, 0x00000000u,
+         0x00000005u, 0x0000F800u, 0x0000000Bu, 0x00000006u, 0x000007E0u,
+         0x00000005u, 0x00000005u, 0x0000001Fu, 0x00000000u},
+        {0x00000000u, 0x00000010u, 0x00000004u, 0x0000F000u, 0x0000000Cu,
+         0x00000004u, 0x00000F00u, 0x00000008u, 0x00000004u, 0x000000F0u,
+         0x00000004u, 0x00000004u, 0x0000000Fu, 0x00000000u},
+    };
+
+    MEM32(0x6F38C0u) = 2;
+    for (uint32_t i = 0; i < 2; ++i) {
+        for (int j = 0; j < 14; ++j) {
+            MEM32(0x6F38C4u + i * 0x38u + (uint32_t)j * 4u) = formats[i][j];
+        }
+    }
+}
+
+/* Register one 640x480 16-bit mode and one driver entry pointing at slot 0.
+ * The descriptor layout mirrors what the KLib software driver's HookDll leaves
+ * behind after DirectDraw enumeration; the capability flags match the software
+ * driver, while frame, texture, and mode calls now land in this renderer. */
+static int register_native_driver(uint32_t callbacks) {
+    uint32_t mode_base = MEM32(callbacks + 16);   /* callback[4] */
+    uint32_t driver_base = MEM32(callbacks + 32); /* callback[8] */
+
+    if (!mode_base || !driver_base) {
+        fprintf(stderr,
+                "[gl] cannot register native driver: mode=%08X driver=%08X\n",
+                (unsigned)mode_base, (unsigned)driver_base);
+        return 0;
+    }
+
+    MEM32(mode_base) = 1;      /* mode count */
+    MEM32(mode_base + 4) = 0;  /* selected mode */
+    guest_write_cstr(mode_base + 8, "Krisalis Native OpenGL Driver (KLIB)",
+                     0x40);
+    MEM32(mode_base + 0x48) = 1;
+    guest_zero(mode_base + 0x4C, 0x48); /* mode 0 descriptor */
+
+    MEM32(driver_base) = 1;      /* driver count */
+    MEM32(driver_base + 4) = 0;  /* selected driver */
+    guest_write_cstr(driver_base + 8, "Native OpenGL Renderer", 0x40);
+    guest_zero(driver_base + 0x48, 0x50); /* driver 0 descriptor */
+    MEM32(driver_base + 0x48) = 0x63Fu;   /* capability flags */
+    MEM32(driver_base + 0x50) = 0;        /* supported mode index */
+    MEM32(driver_base + 0x54) = 0;        /* driver slot index */
+    return 1;
+}
+
 static int g_framelog_frame = -2;
 static uint32_t g_framelog_count;
 static int g_depth_logged;
@@ -437,6 +559,12 @@ static void gl_draw_polygon(uint32_t offset, uint32_t poly) {
     if (!g_gl_ready || !poly || offset < 0x54u || offset > 0x7Cu) return;
     count = MEM32(poly);
     verts = MEM32(poly + 4);
+    if (framelog_target() >= 0 && (int)g_frame_number == framelog_target()) {
+        fprintf(stderr,
+                "[gl-frame] draw-raw slot=%02X poly=%08X count=%u verts=%08X\n",
+                (unsigned)offset, (unsigned)poly, (unsigned)count,
+                (unsigned)verts);
+    }
     if (count < 3 || !verts || count > 4096) return;
 
     state = g_current_state_id;
@@ -454,6 +582,28 @@ static void gl_draw_polygon(uint32_t offset, uint32_t poly) {
                     "[gl-frame] draw slot=%02X tex=%u state=%02X count=%u\n",
                     (unsigned)offset, (unsigned)g_current_texture_id,
                     (unsigned)state, (unsigned)count);
+            if (getenv("LEGOCHESS_GL_FRAMELOG_VERTS")) {
+                uint32_t show = count < 12 ? count : 12;
+                fprintf(stderr, "[gl-frame]   tex=%u state=%02X verts:",
+                        (unsigned)g_current_texture_id, (unsigned)state);
+                for (uint32_t i = 0; i < show; ++i) {
+                    uint32_t v = verts + i * 0x1Cu;
+                    uint32_t color = MEM32(v + 0x18);
+                    fprintf(stderr,
+                            " [%u] x=%.1f y=%.1f oow=%.3f uv=%.3f,%.3f "
+                            "rgba=%u,%u,%u,%u",
+                            (unsigned)i, (double)guest_float(v + 0),
+                            (double)guest_float(v + 4),
+                            (double)guest_float(v + 8),
+                            (double)guest_float(v + 0x10),
+                            (double)guest_float(v + 0x14),
+                            (unsigned)(color & 0xFFu),
+                            (unsigned)((color >> 8) & 0xFFu),
+                            (unsigned)((color >> 16) & 0xFFu),
+                            (unsigned)((color >> 24) & 0xFFu));
+                }
+                fprintf(stderr, "\n");
+            }
         }
         ++g_framelog_count;
     }
@@ -517,6 +667,124 @@ static void gl_draw_polygon(uint32_t offset, uint32_t poly) {
              * maps to a smaller depth-buffer value. */
             glVertex4f(x * w, y * w, -(depth01 * 2.0f - 1.0f) * w, w);
         }
+    }
+    glEnd();
+}
+
+/* Slot 0x74 is the engine's triangle primitive.  Unlike slots 0x54..0x70,
+ * its argument is not a [count, vertices] polygon: it is a small structure
+ * holding a UV array, three vertex pointers and three per-vertex colours. */
+static void gl_draw_triangle(uint32_t poly) {
+    uint32_t state, uv;
+    uint32_t vp[3], colors[3];
+    float uv_values[6] = {0};
+    float pos[3][3];
+    int untextured, iterated, blended, wrap;
+    GLuint texture;
+
+    if (!g_gl_ready || !poly) return;
+
+    state = g_current_state_id;
+    untextured = (state & 0x04u) != 0;
+    iterated = (state & 0x08u) != 0;
+    blended = (state & 0x10u) != 0;
+    wrap = (state & 0x01u) != 0;
+
+    uv = MEM32(poly);
+    vp[0] = MEM32(poly + 4);
+    colors[0] = MEM32(poly + 8);
+    vp[1] = MEM32(poly + 0x0C);
+    colors[1] = MEM32(poly + 0x10);
+    vp[2] = MEM32(poly + 0x14);
+    colors[2] = MEM32(poly + 0x18);
+    if (!vp[0] || !vp[1] || !vp[2]) return;
+    if (!untextured && !uv) return;
+
+    for (int i = 0; i < 3; ++i) {
+        pos[i][0] = guest_float(vp[i] + 0);
+        pos[i][1] = guest_float(vp[i] + 4);
+        pos[i][2] = guest_float(vp[i] + 8);
+        if (!untextured && uv) {
+            uv_values[i * 2] = guest_float(uv + (uint32_t)i * 8u);
+            uv_values[i * 2 + 1] = guest_float(uv + (uint32_t)i * 8u + 4u);
+        }
+    }
+
+    if (trace_tri()) {
+        static int shown;
+        if (shown < 4) {
+            ++shown;
+            fprintf(stderr,
+                    "[gl-tri] poly=%08X tex=%u state=%02X uv=%08X "
+                    "v0=%08X c0=%08X v1=%08X c1=%08X v2=%08X c2=%08X\n",
+                    (unsigned)poly, (unsigned)g_current_texture_id,
+                    (unsigned)state, (unsigned)uv, (unsigned)vp[0],
+                    (unsigned)colors[0], (unsigned)vp[1], (unsigned)colors[1],
+                    (unsigned)vp[2], (unsigned)colors[2]);
+            for (int i = 0; i < 3; ++i) {
+                fprintf(stderr,
+                        "[gl-tri]   %d pos=%.2f,%.2f,%.4f uv=%.4f,%.4f "
+                        "rgba=%u,%u,%u,%u\n",
+                        i, (double)pos[i][0], (double)pos[i][1],
+                        (double)pos[i][2], (double)uv_values[i * 2],
+                        (double)uv_values[i * 2 + 1],
+                        (unsigned)(colors[i] & 0xFFu),
+                        (unsigned)((colors[i] >> 8) & 0xFFu),
+                        (unsigned)((colors[i] >> 16) & 0xFFu),
+                        (unsigned)((colors[i] >> 24) & 0xFFu));
+            }
+        }
+    }
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(g_depth_func);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_ALPHA_TEST);
+    if (blended) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    } else {
+        glDisable(GL_BLEND);
+    }
+
+    texture = (g_current_texture_id < GL_MAX_RENDER_TEXTURES)
+                  ? g_gl_textures[g_current_texture_id]
+                  : 0;
+    if (!untextured && texture) {
+        glEnable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,
+                        wrap ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,
+                        wrap ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+    } else {
+        glDisable(GL_TEXTURE_2D);
+    }
+
+    glBegin(GL_TRIANGLES);
+    for (int i = 0; i < 3; ++i) {
+        uint32_t color = colors[i];
+        uint8_t cr = (uint8_t)(color & 0xFFu);
+        uint8_t cg = (uint8_t)((color >> 8) & 0xFFu);
+        uint8_t cb = (uint8_t)((color >> 16) & 0xFFu);
+        uint8_t ca = (uint8_t)((color >> 24) & 0xFFu);
+        float oow = pos[i][2];
+        float w, depth01;
+
+        if (!iterated) cr = cg = cb = ca = 255;
+        glColor4ub(cr, cg, cb, ca);
+        if (!untextured && texture) {
+            glTexCoord2f(uv_values[i * 2], uv_values[i * 2 + 1]);
+        }
+        if (!(oow > 1.0e-6f) || oow > 1.0e6f) oow = 1.0f;
+        w = 1.0f / oow;
+        depth01 = (0.75f - 0.5f * oow) / 0.75f;
+        if (depth01 < 0.0f) depth01 = 0.0f;
+        if (depth01 > 1.0f) depth01 = 1.0f;
+        glVertex4f(pos[i][0] * w, pos[i][1] * w,
+                   -(depth01 * 2.0f - 1.0f) * w, w);
     }
     glEnd();
 }
@@ -680,7 +948,100 @@ static int SDLCALL auto_profile_thread(void *data) {
     auto_push_button(x, y, 1);
     SDL_Delay(200);
     auto_push_button(x, y, 0);
-    SDL_Delay(800);
+    SDL_Delay(2000);
+
+    /* Select the newly created profile row, then confirm it. */
+    auto_map_point(320, 192, &x, &y);
+    fprintf(stderr, "[auto] thread: select profile row at %d,%d\n", x, y);
+    auto_push_motion(x, y);
+    SDL_Delay(250);
+    auto_push_button(x, y, 1);
+    SDL_Delay(150);
+    auto_push_button(x, y, 0);
+    SDL_Delay(1200);
+
+    auto_map_point(563, 401, &x, &y);
+    fprintf(stderr, "[auto] thread: confirm profile at %d,%d\n", x, y);
+    auto_push_motion(x, y);
+    SDL_Delay(250);
+    auto_push_button(x, y, 1);
+    SDL_Delay(150);
+    auto_push_button(x, y, 0);
+    SDL_Delay(2500);
+
+    if (getenv("LEGOCHESS_GL_AUTO_ROOM") || getenv("LEGOCHESS_GL_AUTO_STORY")) {
+        const char *env_x = getenv("LEGOCHESS_GL_AUTO_ROOM_END_X");
+        const char *env_y = getenv("LEGOCHESS_GL_AUTO_ROOM_END_Y");
+        int start_x = 563, start_y = 401;
+        int end_x = env_x ? atoi(env_x) : 30;
+        int end_y = env_y ? atoi(env_y) : 240;
+        SDL_Delay(3000);
+        fprintf(stderr, "[auto] thread: pan camera left (frame %u)\n",
+                (unsigned)g_frame_number);
+        for (int k = 1; k <= 40; ++k) {
+            int gx = start_x + (end_x - start_x) * k / 40;
+            int gy = start_y + (end_y - start_y) * k / 40;
+            auto_map_point(gx, gy, &x, &y);
+            auto_push_motion(x, y);
+            SDL_Delay(25);
+        }
+        SDL_Delay(2000);
+        if (getenv("LEGOCHESS_GL_AUTO_STORY")) {
+            auto_map_point(end_x, end_y, &x, &y);
+            auto_push_motion(x, y);
+            SDL_Delay(500);
+            fprintf(stderr,
+                    "[auto] thread: click story game at %d,%d (frame %u)\n",
+                    x, y, (unsigned)g_frame_number);
+            auto_push_button(x, y, 1);
+            SDL_Delay(150);
+            auto_push_button(x, y, 0);
+            SDL_Delay(3000);
+            if (getenv("LEGOCHESS_GL_AUTO_STORY_SELECT")) {
+                auto_map_point(320, 365, &x, &y);
+                auto_push_motion(x, y);
+                SDL_Delay(500);
+                fprintf(stderr,
+                        "[auto] thread: click select-story check at %d,%d "
+                        "(frame %u)\n",
+                        x, y, (unsigned)g_frame_number);
+                auto_push_button(x, y, 1);
+                SDL_Delay(150);
+                auto_push_button(x, y, 0);
+                SDL_Delay(3000);
+                if (getenv("LEGOCHESS_GL_AUTO_MAP")) {
+                    const char *map_x_env = getenv("LEGOCHESS_GL_AUTO_MAP_X");
+                    const char *map_y_env = getenv("LEGOCHESS_GL_AUTO_MAP_Y");
+                    int map_x = map_x_env ? atoi(map_x_env) : 412;
+                    int map_y = map_y_env ? atoi(map_y_env) : 130;
+                    auto_map_point(map_x, map_y, &x, &y);
+                    fprintf(stderr,
+                            "[auto] thread: click story map at %d,%d "
+                            "(frame %u)\n",
+                            x, y, (unsigned)g_frame_number);
+                    auto_push_motion(x, y);
+                    SDL_Delay(400);
+                    auto_push_button(x, y, 1);
+                    SDL_Delay(150);
+                    auto_push_button(x, y, 0);
+                    SDL_Delay(1000);
+                    auto_map_point(575, 410, &x, &y);
+                    fprintf(stderr,
+                            "[auto] thread: confirm story map at %d,%d "
+                            "(frame %u)\n",
+                            x, y, (unsigned)g_frame_number);
+                    auto_push_motion(x, y);
+                    SDL_Delay(400);
+                    auto_push_button(x, y, 1);
+                    SDL_Delay(150);
+                    auto_push_button(x, y, 0);
+                    SDL_Delay(4000);
+                }
+            }
+        }
+        fprintf(stderr, "[auto] thread: pan done (frame %u)\n",
+                (unsigned)g_frame_number);
+    }
 
     fprintf(stderr, "[auto] thread: done\n");
     return 0;
@@ -710,6 +1071,12 @@ static void gl_slot_dispatch(int index) {
                 "[gl] slot 0x%02X from 0x%08X args %08X %08X %08X %08X\n",
                 offset, (unsigned)g_cur_func, args[0], args[1], args[2], args[3]);
     }
+    if (framelog_target() >= 0 && (int)g_frame_number == framelog_target()) {
+        fprintf(stderr,
+                "[gl-frame] call slot=%02X args %08X %08X %08X %08X\n",
+                (unsigned)offset, (unsigned)args[0], (unsigned)args[1],
+                (unsigned)args[2], (unsigned)args[3]);
+    }
 
     if (offset == 0x48) g_current_texture_id = args[0];
     if (offset == 0x40) g_current_state_id = args[0];
@@ -718,23 +1085,28 @@ static void gl_slot_dispatch(int index) {
      * the native backend takes over frame and draw calls.  These two calls
      * populate engine-side mode and texture-format tables that the KLib scene
      * code consumes.  They will be replaced by native registration later. */
-    if (offset == 0x04 && g_original_slot[index]) {
+    if (!g_native_driver && offset == 0x04 && g_original_slot[index]) {
         result = hle_call_guest(g_original_slot[index], 4, args);
         if (verbose()) {
             fprintf(stderr, "[gl] delegated slot 0x04 -> 0x%08X\n",
                     (unsigned)result);
         }
         dump_formats();
-    } else if (offset == 0x84 && g_original_slot[index]) {
+        dump_modes_and_drivers("slot04", 0x487A78u);
+    } else if (!g_native_driver && offset == 0x84 && g_original_slot[index]) {
         result = hle_call_guest(g_original_slot[index], 1, args);
         if (verbose()) {
             fprintf(stderr, "[gl] delegated slot 0x84 -> 0x%08X\n",
                     (unsigned)result);
         }
+    } else if (g_native_driver && offset == 0x04) {
+        register_texture_formats();
+        dump_formats();
+        dump_modes_and_drivers("native-slot04", 0x487A78u);
     }
 
     if (offset == 0x0C) dump_tca(args[0], args[1]);
-    if (offset >= 0x54 && offset <= 0x7C) dump_vertices(offset, args[0]);
+    if (offset >= 0x54 && offset <= 0x70) dump_vertices(offset, args[0]);
     if (offset == 0x20) log_software_depth_constants();
 
     if (g_gl_ready) {
@@ -789,8 +1161,11 @@ static void gl_slot_dispatch(int index) {
             g_framelog_count = 0;
             if (g_window) SDL_GL_SwapWindow(g_window);
             break;
+        case 0x74:
+            gl_draw_triangle(args[0]);
+            break;
         default:
-            if (offset >= 0x54 && offset <= 0x7C) {
+            if (offset >= 0x54 && offset <= 0x70) {
                 gl_draw_polygon(offset, args[0]);
             }
             break;
@@ -823,16 +1198,34 @@ static void gl_hook(void) {
 
     slot_base = MEM32(callbacks + 4);   /* callback[1]: driver table base */
     count = MEM32(callbacks + 12);      /* callback[3]: plugins already hooked */
-    if (!slot_base || !count) {
-        fprintf(stderr,
-                "[gl] HookDll cannot find a registered software driver "
-                "(base=%08X count=%u)\n",
-                slot_base, (unsigned)count);
+    dump_modes_and_drivers("hook", callbacks);
+    if (!slot_base) {
+        fprintf(stderr, "[gl] HookDll called without a driver table\n");
         RET(0, 0);
     }
 
-    /* The engine increments callback[3] after each successful hook.  At this
-     * point the last registered slot is the software driver we replace. */
+    if (!count) {
+        /* No earlier graphics plugin is loaded: own slot 0 and register our
+         * mode and driver descriptors directly. */
+        if (!register_native_driver(callbacks)) {
+            RET(0, 0);
+        }
+        memset(g_original_slot, 0, sizeof g_original_slot);
+        for (int i = 0; i < DRIVER_SLOT_COUNT; ++i) {
+            MEM32(slot_base + (uint32_t)i * 4u) = g_slot_va[i];
+        }
+        g_native_driver = 1;
+        g_active = 1;
+        dump_modes_and_drivers("native-hook", callbacks);
+        fprintf(stderr,
+                "[gl] registered native OpenGL driver in slot 0 at %08X "
+                "(table base %08X)\n",
+                slot_base, slot_base);
+        RET(1, 0);
+    }
+
+    /* Legacy bring-up path: if the software driver was registered first,
+     * replace its function table but keep its registration alive. */
     index = count - 1u;
     {
         uint32_t slot = slot_base + index * DRIVER_SLOT_STRIDE;

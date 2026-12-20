@@ -6,24 +6,56 @@ Base: pcrecomp `5c61db4c98cded9c79acb5ff98dea9b907527f4b` (Git submodule at
 
 ## Result
 
-The generated 2.06B executable and lifted `KLIB_Software_Plugin.dll` now link
-with pcrecomp's portable win32hle runtime into a 64-bit Windows host. The
-reference boot reaches a stable running state after initialization for the
-English, German and Italian game-data sets:
+The generated 2.06B executable runs with pcrecomp's portable win32hle runtime in
+a 64-bit Windows host. The host registers a virtual `KLIB_OpenGL_PlugIn.dll`;
+the engine's OpenGL plugin probe succeeds and every render driver slot is served
+by the native OpenGL backend. No retail DirectDraw/Direct3D/Glide/software
+renderer plugin is installed or loaded in the supported setup.
 
-- the CD/volume check passes;
-- the renderer plugin is found and its `KLIB_Software_HookDll` export is called;
-- all loose `main.z` assets and the UI string table are loaded;
-- the 13 startup ADPCM conversions are traversed;
-- the previous UI text-table crash is gone and no message box or unresolved
-  import was observed in the tested boot.
+The tested English 2.06B boot and menus:
 
-This is still an intermediate bring-up. The graphics path is the original
-software renderer plugin over pcrecomp's HLE DirectDraw; it is not the final
-renderer. The tested runs were headless.
+- pass the CD/volume check;
+- load all loose `main.z` assets and the UI string table;
+- traverse the startup ADPCM path (currently with stub decode);
+- create a profile and navigate the 3D main-menu room, Story game map and Story
+  game board with injected input;
+- render the logo, menu UI, 3D room objects and story board correctly.
 
-At this revision the lift driver generates 2767 functions for the 2.06B
-executable and 422 for the software plugin.
+The main rendering milestone was the KLib triangle primitive at driver slot
+0x74. Its argument is not the polygon `[count, vertices]` structure used by
+slots 0x54..0x70; it points to a UV array, three vertex pointers and three
+per-vertex colours. The engine submits about 1,281 triangles per room frame.
+Implementing that primitive filled the missing 3D objects (chair,
+doorway/outdoor view, king, chess table, book, globe and story board).
+
+German and Italian data sets are supported by setup and language selection; the
+full visual pass above was exercised with the English data. The software plugin
+lift remains a reference analysis (422 functions) but is not linked into the
+host; only the 2,767-function 2.06B executable is linked.
+
+## Native renderer
+
+- The host creates the SDL/OpenGL window and owns a compatibility-profile
+  context (OpenGL 4.6 tested on an AMD Radeon). The engine draws into the
+  game's 640x480 coordinate space.
+- The virtual `KLIB_OpenGL_PlugIn.dll` hook owns driver slot 0, fills the
+  engine's mode/driver descriptors itself, and returns success. The retail
+  software plugin is not required. A legacy software-plugin comparison path
+  remains in the renderer code but is not linked or preloaded by the shipping
+  build.
+- Textures are decoded from the engine's RGB565 and ARGB4444 TCAs to RGBA8,
+  uploaded with linear filtering, and use repeat or clamp-to-edge according to
+  the current state's wrap bit.
+- Slots 0x54..0x70 are the polygon primitives and take `[count, vertices]`.
+  Slot 0x74 is a triangle primitive with a separate structure (UV array,
+  three vertex pointers, three colours). Both primitives use the current
+  texture bind, per-vertex or constant colour, and alpha-blend state.
+- The renderer uses a 16-bit depth buffer. Depth values are derived from the
+  engine's `1/w` vertex values using the software driver's transform
+  `(0.75 - 0.5/W) / 0.75`, with a corrected orthographic Z sign.
+- Strip/fan slots 0x78 and 0x7C and the chromakey state bit are not yet
+  implemented. The tested room and story screens use the polygon and
+  single-triangle paths.
 
 ## Runtime build and pcrecomp patch
 
@@ -44,8 +76,10 @@ The patch makes two kinds of change:
   host also compiles with `-fdata-sections`.
 - `LoadLibraryA` now maps a lifted module at its preferred base, binds its
   imports, records the module and calls its lifted DllMain. `GetProcAddress`
-  can resolve native exports of a mapped lifted module. The game needs this
-  when it loads its renderer plugin and calls `KLIB_*_HookDll`.
+  can resolve native exports of a mapped lifted module. A new
+  `hle_module_add_virtual` API registers host-supplied modules such as
+  `KLIB_OpenGL_PlugIn.dll`, so the engine's OpenGL plugin probe resolves the
+  renderer hook without a real DLL.
 
 The build uses MinGW-w64 GCC 16.1.0, CMake 3.31, Ninja 1.12, SDL2 2.32.10 and
 SDL2_ttf 2.24.0. The runtime is compiled with
@@ -53,21 +87,24 @@ SDL2_ttf 2.24.0. The runtime is compiled with
 
 ## Bring-up findings
 
-- **Plugin preload ordering:** the KLIB plugins are mapped at guest
-  `0x10000000`. win32hle's first guest thread would otherwise allocate its
-  stack there. The host preloads `KLIB_Software_Plugin.dll` before entering the
-  guest, then the guest stack allocates elsewhere (`0x10670000` observed). The
-  preload also runs the lifted DllMain.
+- **Renderer registration:** the host registers a virtual
+  `KLIB_OpenGL_PlugIn.dll` (module base `0x7A000000`) and resolves its
+  `KLIB_OpenGL_HookDll` through the shim registry. The hook owns KLib driver
+  slot 0, registers the mode/driver descriptors itself, and returns success.
+  The engine still probes for the retail renderer modules, but the
+  setup-produced directory omits them; the log shows `not found` for the
+  unreferenced retail plugins. `--preload` remains available for debug modules
+  but is not needed by the shipping configuration.
 - **CD check:** the 2.06B code compares the drive filesystem name with `CDFS`
   and the volume label with `LEGOCHESS`. It only tests bit 0 of
   `GetLogicalDrives` as a gate, so the fake drive mask must set bit 0. `D:` is
   mapped to the extracted data directory.
 - **Loose assets:** the retail ISO does not expose the game's asset folders as
   loose files. Setup must extract the game asset entries from `main.z` into the
-  runtime directory, omitting only the unsupported DirectX/Glide plugin DLLs
-  (the localized discs have one extra entry, a copy of the Glide plugin, in a
-  `V1 Glide Plugin` folder). Without those assets the game's resource loader
-  fails during menu setup.
+  runtime directory, omitting the unsupported DirectX, Glide and Software
+  renderer plugin DLLs (the localized discs have one extra entry, a copy of the
+  Glide plugin, in a `V1 Glide Plugin` folder). Without those assets the game's
+  resource loader fails during menu setup.
 - **UI text table:** the game loads `text.txt` through its resource loader and
   fills a 290-entry UI string table. Missing `text.txt` left the table null and
   the first menu-text measurement crashed inside the x87 string-width helper.
@@ -103,8 +140,9 @@ SDL2_ttf 2.24.0. The runtime is compiled with
 - **AVI:** movie initialization is accepted but opening/stream reads fail, so
   intro movies are skipped.
 - **Input/timers:** the DirectInput HLE and `timeGetSystemTime` shim are enough
-  for the tested boot; interactive input and screen presentation are not yet
-  validated.
+  for the tested profile creation, camera panning, Story game map and Story
+  game board navigation with synthetic input. Actual chess gameplay input,
+  save/load and full keyboard/mouse coverage still need validation.
 
 ## Upstream self-test results
 
@@ -127,14 +165,16 @@ the shim ABI.
 
 ## Next host steps
 
-1. **Native renderer:** implement an OpenGL backend behind the game's KLIB
-   renderer interface (the engine already probes for
-   `KLIB_OpenGL_PlugIn.dll`). Present frames to a real SDL/OpenGL window and
-   then retire the software-plugin/HLE-DirectDraw path.
+1. **Renderer fidelity:** implement the strip/fan slots 0x78/0x7C and the
+   chromakey state; validate clipping, alpha/depth ordering and filter fidelity
+   across all scenes. The unused legacy software-plugin comparison path can be
+   retired.
 2. **Audio:** implement real 4-bit ADPCM decoding, MIDI music output and AVI
    intro playback.
-3. **Gameplay and input:** validate menus, mouse/keyboard input, chess gameplay,
-   save/load and profile handling on the x64 host.
+3. **Gameplay and input:** validate chess gameplay, piece movement, save/load
+   and full keyboard/mouse behavior; profile creation, menus, camera movement
+   and Story game navigation are now exercised.
 4. **Linux host:** port the host driver and renderer target.
 5. **Packaging:** add a launcher that selects the language automatically from the
-   extracted manifest, while continuing to require user-supplied game data.
+   extracted manifest and hide the console in release builds, while continuing
+   to require user-supplied game data.

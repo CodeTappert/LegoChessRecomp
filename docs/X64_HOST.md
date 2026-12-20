@@ -176,6 +176,15 @@ backdrops show through. This keying happens in the game's 24-bit conversion;
 the KLib chromakey state bit noted under the native renderer remains
 unimplemented for other effects.
 
+Story level intros use the full-screen movie path: the 2.06B update and English
+1.0 base hosts both opened `Western/Movies/L1intro.AVI` (320x200, 16-bit) after
+selecting the top-right Story-map node and confirming it. The clip played
+letterboxed at `0,40-640,440` through KLib slot `0x8C`, then the Story board's
+advisor AVIs loaded. The Story map was reached by hovering the room chess table
+with a click script, accepting the red-curtain prompt, and selecting the map
+node; the startup intros were skipped and in-game media was enabled immediately
+before node selection.
+
 ## Linux host
 
 The CMake host target is cross-platform and builds as
@@ -201,8 +210,8 @@ SDL2_ttf 2.20.2, FFmpeg 6.1.1 and Mesa 24.0.9 llvmpipe under Xvfb:
 
 The only Linux-specific host fix needed so far was changing the renderer's
 debug screenshot/dump paths from `\` to `/`. Full Linux gameplay and packaged
-distribution still need work; Story cutscene AVI overlays during live gameplay
-have not yet been exercised on either platform.
+distribution still need work; Story level intro playback was validated on
+Windows, but Story win/lose/outro and Linux Story cutscenes still need testing.
 
 ## Native renderer
 
@@ -349,10 +358,10 @@ after `LEGOCHESS_GL_CLICK_SCRIPT_START_MS` (default 6000 ms).
 - **AVI:** the engine's AVIFile/AVIStream movie path is implemented on FFmpeg.
   Full-screen movie frames are drawn through KLib slot `0x8C`; advisor frames
   are converted by the engine into ARGB4444 textures; see
-  [AVI movies](#avi-movies). The startup intro sequence, live Quick Play advisor
-  overlays (including their 24-bit chromakey path) and movie audio were
-  validated. Story cutscene overlay playback during live gameplay still needs
-  end-to-end validation.
+  [AVI movies](#avi-movies). The startup intro sequence, a Story level intro
+  (`L1intro.AVI`), live Quick Play advisor overlays (including their 24-bit
+  chromakey path) and movie audio were validated. Story win/lose and outro
+  cutscenes still need end-to-end validation.
 - **Input/timers:** the DirectInput HLE and `timeGetSystemTime` shim are enough
   for the tested profile creation, camera panning, Story game map/board and
   Quick Play match navigation with synthetic input. The game's hardware mouse
@@ -430,8 +439,9 @@ integration runs described above rather than a data-independent CTest.
    retired.
 2. **Audio/video:** MIDI music is implemented through the portable software
    synth, AVI movie playback is implemented on FFmpeg, and MS ADPCM sound
-   decoding is complete. Validate Story cutscene overlays and audio during live
-   gameplay, and package the FFmpeg runtime libraries with the Windows host.
+   decoding is complete. Validate Story win/lose and outro cutscene overlays and
+   audio during live gameplay, and package the FFmpeg runtime libraries with the
+   Windows host.
 3. **Executable/update/localization support:** the English, German and Italian
    1.0 base executables and the 2.06B international update are supported in
    separate hosts; validate localized/mixed data/executable combinations and

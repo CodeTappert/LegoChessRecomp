@@ -64,7 +64,9 @@ generated code live in ignored `game/` and `work/` directories.
   English and German base hosts and the Linux 2.06B host rendered startup movie
   frames with the 16-bit path. Live Quick Play advisor overlays now composite
   correctly on Windows for the English, German and Italian 1.0 base hosts and
-  the 2.06B update, with the gray video backgrounds keyed out.
+  the 2.06B update, with the gray video backgrounds keyed out. A Story level
+  intro (Western `L1intro.AVI`, 320x200) was also validated on the 2.06B update
+  and English 1.0 base; after the letterboxed cutscene the Story board loaded.
   A captured host-audio mix confirmed the movie soundtrack is played. FFmpeg is
   an optional build dependency; without it the host still builds and skips AVI
   movies.
@@ -75,9 +77,9 @@ generated code live in ignored `game/` and `work/` directories.
   clicks validated the redirect and piece selection on Windows for 2.06B and all
   three base engines, and on the English base host under Linux/Xvfb. The host
   default stays off; the sample launcher config enables it.
-- **Still in progress:** end-to-end validation of Story cutscene movie playback
-  during live gameplay, full chess gameplay and save/load validation, improved
-  destination-square click handling, and a console-less release build remain.
+- **Still in progress:** validation of Story win/lose and outro cutscenes,
+  full chess gameplay and save/load validation, improved destination-square
+  click handling, and a console-less release build remain.
   Port-side improvements are exposed through launcher/config toggles; the
   optional click assist and native MIDI backend are examples.
 - The default code target for all three languages is the official 2.06B
@@ -477,10 +479,10 @@ fields in the generic `--clicklog` stream are the 2.06B addresses; use
 - MS ADPCM decoding is implemented for the game's mono and stereo WAVs and
   matches Windows ACM's PCM output. MIDI music is implemented through the
   portable software synth (native WinMM optional), and AVI movie playback is
-  implemented on FFmpeg. The startup intro sequence, live Quick Play advisor
-  overlays (including their 24-bit chromakey path) and movie audio were
-  validated; Story cutscene playback during live gameplay still needs
-  end-to-end validation.
+  implemented on FFmpeg. The startup intro sequence, a Story level intro
+  (`L1intro.AVI`), live Quick Play advisor overlays (including their 24-bit
+  chromakey path) and movie audio were validated; Story win/lose and outro
+  cutscenes still need end-to-end validation.
 - Profile creation, camera panning, Story game selection and the Story game
   board have been exercised with synthetic input, and a Quick Play match has
   been entered and played with injected clicks. Piece movement, save/load and

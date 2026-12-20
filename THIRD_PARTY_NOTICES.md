@@ -2,8 +2,11 @@
 
 ## pcrecomp
 
-The setup helpers reuse the Python PKWARE DCL “explode” port from
-[pcrecomp](https://github.com/sp00nznet/pcrecomp), specifically
+[pcrecomp](https://github.com/sp00nznet/pcrecomp) is included as a Git
+submodule at `third_party/pcrecomp`, pinned to
+`5c61db4c98cded9c79acb5ff98dea9b907527f4b`. Its `runtime/win32hle` and
+`runtime/recomp32/recomp_types.h` are compiled into the x64 host. The setup
+helpers also reuse its Python PKWARE DCL “explode” port from
 `tools/assets/is3extract.py`, and its `LICENSES/blast-zlib.txt` notice.
 pcrecomp is MIT licensed; its license text is in `LICENSES/PCRECOMP_MIT.txt`.
 

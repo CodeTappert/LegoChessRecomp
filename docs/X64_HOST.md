@@ -1,7 +1,8 @@
 # Windows x64 host bring-up notes
 
 Date: 2026-12-20  
-Base: pcrecomp `5c61db4c98cded9c79acb5ff98dea9b907527f4b`
+Base: pcrecomp `5c61db4c98cded9c79acb5ff98dea9b907527f4b` (Git submodule at
+`third_party/pcrecomp`)
 
 ## Result
 
@@ -42,10 +43,19 @@ implementations are therefore proven to build and run on Windows x64. The
 remaining failures are in host font discovery and tests that assume POSIX
 fixture paths, not in the memory model or shim ABI.
 
+## Repository integration
+
+The tested pcrecomp revision is pinned as a Git submodule. The root
+`CMakeLists.txt` builds the win32hle runtime as the static library
+`pcrecomp_hle` and registers the four passing upstream smoke tests with CTest.
+The Windows build is MinGW-w64 only for now; SDL2 and SDL2_ttf development
+packages still have to be supplied by the developer.
+
 ## Consequences for the port
 
-- The host does not need to be rewritten from scratch for x64. Pin/vendor
-  pcrecomp's runtime (or a specific subset) and add a small host driver.
+- The host does not need to be rewritten from scratch for x64. The pcrecomp
+  runtime is already built by the project CMake target; the game-specific host
+  driver is still to be added.
 - The Windows font path needs work: the GDI layer currently looks for TrueType
   fonts by name but does not find `C:\Windows\Fonts\Arial`. A minimal host can
   register the fonts the game supplies, or point the font loader at a known
@@ -61,14 +71,11 @@ fixture paths, not in the memory model or shim ABI.
 
 ## Next host steps
 
-1. Pin the pcrecomp runtime revision and vendor the required runtime files with
-   its MIT license.
-2. Add the project CMake/build script, SDL2 discovery and x64 flags.
-3. Build a minimal host executable that:
+1. Build a minimal host executable that:
    - maps the user's 2.06B image for data/IAT,
    - links the generated C,
    - initializes the Win32 HLE shims,
    - boots to the CRT entry with a mapped data directory.
-4. Add missing import shims and a permissive import stub to find the first
+2. Add missing import shims and use permissive import stubs to find the first
    uncovered APIs.
-5. Then replace the renderer plugin path with the OpenGL backend.
+3. Then replace the renderer plugin path with the OpenGL backend.

@@ -41,6 +41,8 @@ other languages and the sources used to verify them.
 - A supported LEGO Chess ISO. BIN/CUE images must be converted to ISO first.
 - The official 2.06B update installer (`Upgrade206b_int.exe`), or the ZIP that
   contains it. This is the common code baseline for the multilingual build.
+- For the host runtime: Git (to initialise the pcrecomp submodule), MinGW-w64
+  GCC, CMake 3.24+, Ninja, and SDL2/SDL2_ttf MinGW development packages.
 
 ## Setup (extraction stage)
 
@@ -87,9 +89,36 @@ The extractor:
 The command fails closed on an unsupported ISO or update unless
 `--allow-unknown-build` is explicitly passed.
 
+## Host runtime build
+
+The Windows host uses the pcrecomp runtime, pinned as a submodule at
+`5c61db4c98cded9c79acb5ff98dea9b907527f4b`:
+
+```powershell
+git submodule update --init --recursive
+```
+
+The runtime build needs MinGW-w64, CMake, Ninja, and the SDL2/SDL2_ttf MinGW
+development packages. Tested with SDL2 2.32.10 and SDL2_ttf 2.24.0. With the
+SDL2 prefixes extracted on disk:
+
+```powershell
+cmake -S . -B build/host-x64 -G Ninja `
+  -DCMAKE_BUILD_TYPE=Release `
+  -DCMAKE_C_COMPILER=gcc `
+  "-DCMAKE_PREFIX_PATH=C:\deps\SDL2-2.32.10\x86_64-w64-mingw32;C:\deps\SDL2_ttf-2.24.0\x86_64-w64-mingw32"
+cmake --build build/host-x64
+ctest --test-dir build/host-x64 --output-on-failure
+```
+
+At this stage this produces the reusable `pcrecomp_hle` runtime and four
+upstream smoke tests (`win32hle_selftest`, `ddraw_selftest`, `dinput_selftest`,
+`dsound_selftest`). The game-specific host executable is not wired up yet.
+
 ## Repository layout
 
 ```text
+CMakeLists.txt              x64 host runtime build (MinGW + SDL2)
 extract_game.py             CLI entry point
 docs/
   LOCALIZED_TITLES.md       localized product names and sources
@@ -102,6 +131,7 @@ legochess_setup/
   iso.py                    Joliet ISO 9660 access
   cli.py                    extraction/validation orchestration
 tests/                      synthetic-data unit tests; no game files required
+third_party/pcrecomp/       pcrecomp submodule, pinned
 ```
 
 Runtime output:

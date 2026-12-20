@@ -66,7 +66,8 @@ generated code live in ignored `game/` and `work/` directories.
   correctly on Windows for the English, German and Italian 1.0 base hosts and
   the 2.06B update, with the gray video backgrounds keyed out. A Story level
   intro (Western `L1intro.AVI`, 320x200) was also validated on the 2.06B update
-  and English 1.0 base; after the letterboxed cutscene the Story board loaded.
+  and English 1.0 base on Windows, and on the English base under Linux/Xvfb;
+  after the letterboxed cutscene the Story board loaded.
   A captured host-audio mix confirmed the movie soundtrack is played. FFmpeg is
   an optional build dependency; without it the host still builds and skips AVI
   movies.
@@ -77,9 +78,9 @@ generated code live in ignored `game/` and `work/` directories.
   clicks validated the redirect and piece selection on Windows for 2.06B and all
   three base engines, and on the English base host under Linux/Xvfb. The host
   default stays off; the sample launcher config enables it.
-- **Still in progress:** validation of Story win/lose and outro cutscenes,
-  full chess gameplay and save/load validation, improved destination-square
-  click handling, and a console-less release build remain.
+- **Optional follow-up validation and polish:** Story win/lose and outro cutscene
+  checks, deeper save/load and destination-click testing, and a console-less
+  release build are still worthwhile but are not required to run the port.
   Port-side improvements are exposed through launcher/config toggles; the
   optional click assist and native MIDI backend are examples.
 - The default code target for all three languages is the official 2.06B

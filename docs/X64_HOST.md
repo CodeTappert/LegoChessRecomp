@@ -183,7 +183,8 @@ letterboxed at `0,40-640,440` through KLib slot `0x8C`, then the Story board's
 advisor AVIs loaded. The Story map was reached by hovering the room chess table
 with a click script, accepting the red-curtain prompt, and selecting the map
 node; the startup intros were skipped and in-game media was enabled immediately
-before node selection.
+before node selection. The English 1.0 base host also opened and rendered the
+same `L1intro.AVI` under Linux/Xvfb.
 
 ## Linux host
 
@@ -211,7 +212,7 @@ SDL2_ttf 2.20.2, FFmpeg 6.1.1 and Mesa 24.0.9 llvmpipe under Xvfb:
 The only Linux-specific host fix needed so far was changing the renderer's
 debug screenshot/dump paths from `\` to `/`. Full Linux gameplay and packaged
 distribution still need work; Story level intro playback was validated on
-Windows, but Story win/lose/outro and Linux Story cutscenes still need testing.
+Windows and Linux/Xvfb, while Story win/lose/outro still need testing.
 
 ## Native renderer
 

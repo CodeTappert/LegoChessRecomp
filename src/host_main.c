@@ -67,18 +67,6 @@ static void usage(const char *prog) {
             prog);
 }
 
-/* LEGO Chess's hardware-accelerated mouse path reads the screen position from
- * two globals that its WndProc fills in from WM_MOUSEMOVE, while it polls the
- * buttons with GetAsyncKeyState. A quick move-and-click can be pumped in one
- * batch, making the input poll see the new button state and the old position.
- * Keep the position globals current as soon as the HLE sees the cursor; the
- * game's main window covers the 640x480 screen, so screen coordinates are its
- * client coordinates. */
-static void sync_game_mouse_position(int x, int y) {
-    MEM32(0x48BE04u) = (uint32_t)x;
-    MEM32(0x48BE00u) = (uint32_t)y;
-}
-
 #ifndef _WIN32
 static int absolute_path(const char *path, char *out, size_t out_size) {
     char resolved[PATH_MAX];
@@ -274,7 +262,6 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[host] virtual OpenGL module at 0x%08X\n", module);
     }
 
-    hle_input_host_hook = sync_game_mouse_position;
     uint32_t result = recomp_host_run();
     fprintf(stderr, "[host] entry returned 0x%08X\n", result);
     return 0;

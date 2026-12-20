@@ -143,15 +143,14 @@ SDL2_ttf 2.24.0. The runtime is compiled with
   for the tested profile creation, camera panning, Story game map and Story
   game board navigation with synthetic input. The game's hardware mouse path
   polls `GetAsyncKeyState` for the buttons and takes its screen position from
-  two globals filled in from `WM_MOUSEMOVE`. The host now coalesces pending
-  mouse-move messages, latches a very short button press for one poll, and
-  writes those position globals as soon as the HLE sees the cursor, before it
-  publishes the new button byte. On the Story game board, a click pumped in the
-  same input burst as a cursor move can still be missed while the board's
-  hovered-unit update catches up; a deliberate hover followed by a click was
-  seen to select a unit. That hover timing still needs a proper fix. Actual
-  chess gameplay input, save/load and full keyboard/mouse coverage still need
-  validation.
+  two globals filled in from `WM_MOUSEMOVE`. The host coalesces pending
+  mouse-move messages and latches a very short button press for one poll. An
+  attempt to mirror those position globals directly from the host was removed:
+  it made selection unreliable even after a deliberate hover. With that hook
+  removed, a hover followed by a click selected the tested pawns. A click
+  pumped in the same input burst as a cursor move can still be missed; that
+  hover timing remains an open issue. Actual chess gameplay input, save/load
+  and full keyboard/mouse coverage still need validation.
 
 ## Upstream self-test results
 

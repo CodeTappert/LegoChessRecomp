@@ -34,9 +34,55 @@ struct midi_host {
     HMIDISTRM stream;
     volatile LONG closing;
 #endif
+    uint32_t last_volume;
+    int have_volume;
+    struct midi_host *native_next;
 };
 
 static int g_native_midi_enabled = -1;
+static float g_master_gain = 1.0f;
+#ifdef _WIN32
+static midi_host *g_native_hosts;
+
+static unsigned native_apply_volume(midi_host *m, uint32_t volume) {
+    if (!m || !m->stream) return 11u;
+    uint32_t left = volume & 0xFFFFu;
+    uint32_t right = (volume >> 16) & 0xFFFFu;
+    left = (uint32_t)(left * g_master_gain);
+    right = (uint32_t)(right * g_master_gain);
+    return (unsigned)midiOutSetVolume((HMIDIOUT)m->stream,
+                                      left | (right << 16));
+}
+
+static void native_hosts_add(midi_host *m) {
+    m->native_next = g_native_hosts;
+    g_native_hosts = m;
+}
+
+static void native_hosts_remove(midi_host *m) {
+    midi_host **link = &g_native_hosts;
+    while (*link) {
+        if (*link == m) {
+            *link = m->native_next;
+            m->native_next = NULL;
+            return;
+        }
+        link = &(*link)->native_next;
+    }
+}
+#endif
+
+void midi_host_set_master(float gain) {
+    if (!(gain >= 0.0f)) gain = 0.0f;
+    if (gain > 1.0f) gain = 1.0f;
+    g_master_gain = gain;
+#ifdef _WIN32
+    for (midi_host *m = g_native_hosts; m; m = m->native_next) {
+        if (m->have_volume)
+            native_apply_volume(m, m->last_volume);
+    }
+#endif
+}
 
 void midi_host_set_native_enabled(int enabled) {
     g_native_midi_enabled = enabled;
@@ -168,7 +214,10 @@ midi_host *midi_host_open(unsigned device_id, midi_host_event_fn event,
     m->event = event;
     m->user = user;
 #ifdef _WIN32
-    if (native_open(m, device_id, error)) return m;
+    if (native_open(m, device_id, error)) {
+        native_hosts_add(m);
+        return m;
+    }
 #else
     (void)device_id;
 #endif
@@ -185,6 +234,9 @@ midi_host *midi_host_open(unsigned device_id, midi_host_event_fn event,
 
 void midi_host_close(midi_host *m) {
     if (!m) return;
+#ifdef _WIN32
+    if (m->native) native_hosts_remove(m);
+#endif
     if (m->soft) {
         midi_soft_close(m->soft);
     } else {
@@ -413,7 +465,9 @@ unsigned midi_host_set_volume(midi_host *m, uint32_t volume) {
     }
 #ifdef _WIN32
     if (!m->stream) return 11u;
-    return (unsigned)midiOutSetVolume((HMIDIOUT)m->stream, volume);
+    m->last_volume = volume;
+    m->have_volume = 1;
+    return native_apply_volume(m, volume);
 #else
     (void)volume;
     return 11u;

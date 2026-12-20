@@ -282,6 +282,7 @@ if(LEGOCHESS_RECOMP_DIR)
         src/midi_soft.c
         src/msadpcm.c
         src/renderer_gl.c
+        src/host_ui.c
         ${LEGOCHESS_RECOMP_SOURCES}
         "${LEGOCHESS_COMBINED_DISPATCH}"
     )
@@ -325,4 +326,20 @@ if(LEGOCHESS_RECOMP_DIR)
             endif()
         endif()
     endif()
+
+    # Self-tests that need the built host itself. The config only has to be
+    # syntactically valid for --check and the launcher UI dump; it does not
+    # need to point at a real game installation.
+    set(LEGOCHESS_SELFTEST_CONFIG "${CMAKE_CURRENT_BINARY_DIR}/host_selftest.ini")
+    file(GENERATE OUTPUT "${LEGOCHESS_SELFTEST_CONFIG}" CONTENT
+        "exe=$<TARGET_FILE:legochess_recomp>\ndata=${CMAKE_CURRENT_BINARY_DIR}\nlanguage=en\nopengl=0\nclick_assist=0\nnative_midi=0\nwindow_width=1024\nwindow_height=768\nrender_width=0\nrender_height=0\nfullscreen=0\nmaster_volume=50\nmute=0\n")
+    add_test(NAME host_check_selftest
+        COMMAND $<TARGET_FILE:legochess_recomp> --check --config "${LEGOCHESS_SELFTEST_CONFIG}")
+    set_tests_properties(host_check_selftest PROPERTIES
+        PASS_REGULAR_EXPRESSION "\\[check\\] result: OK")
+    add_test(NAME launcher_ui_selftest
+        COMMAND $<TARGET_FILE:legochess_recomp> --launcher --config "${LEGOCHESS_SELFTEST_CONFIG}")
+    set_tests_properties(launcher_ui_selftest PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;LEGOCHESS_UI_TEST_HIDDEN=1;LEGOCHESS_LAUNCHER_DUMP=${CMAKE_CURRENT_BINARY_DIR}/launcher_ui_selftest.bmp"
+        PASS_REGULAR_EXPRESSION "UI written to")
 endif()

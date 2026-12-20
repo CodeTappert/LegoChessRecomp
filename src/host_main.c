@@ -18,15 +18,18 @@
 #include <windows.h>
 #else
 #include <limits.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
 #include "host.h"
 #include "host_config.h"
+#include "host_ui.h"
 #include "midi_host.h"
 #include "pe_loader.h"
 #include "renderer_gl.h"
 #include "win32hle.h"
+#include <SDL.h>
 
 extern const win32hle_shim win32hle_extra[];
 void hle_extra_set_system_language(uint16_t langid);
@@ -111,11 +114,26 @@ static int detect_manifest_language(const char *data_dir, uint16_t *out) {
     return found;
 }
 
+static int parse_int_arg(const char *text, int minimum, int maximum, int *out) {
+    char *end = NULL;
+    errno = 0;
+    long value = strtol(text, &end, 10);
+    if (!text[0] || *end || errno || value < minimum || value > maximum)
+        return 1;
+    *out = (int)value;
+    return 0;
+}
+
 static void usage(const char *prog) {
     fprintf(stderr,
             "usage: %s --exe <Lego Chess.exe> --data <game-data-dir> [--headless]\n"
             "       [--preload <lifted-module.dll>]...\n"
-            "       [--config <file>] [--opengl] [--language en|de|it | --langid <LANGID>]\n"
+            "       [--config <file>] [--launcher]  open the GUI settings launcher\n"
+            "       [--check]  validate config and game paths, then exit\n"
+            "       [--opengl] [--language en|de|it | --langid <LANGID>]\n"
+            "       [--width <pixels>] [--height <pixels>] [--fullscreen|--windowed]\n"
+            "       [--render-width <pixels>] [--render-height <pixels>] (0 = match window)\n"
+            "       [--volume <0..100>] [--mute|--unmute]\n"
             "       [--click-assist|--no-click-assist]  piece-body selection assist (default off)\n"
             "       [--native-midi|--no-native-midi]  use a native WinMM MIDI device for music\n"
             "       [--clicklog <file>]  log mouse events and F9/F10 markers\n"
@@ -150,6 +168,42 @@ static int absolute_path(const char *path, char *out, size_t out_size) {
 }
 #endif
 
+static int host_file_exists(const char *path) {
+#ifdef _WIN32
+    DWORD attributes = GetFileAttributesA(path);
+    return attributes != INVALID_FILE_ATTRIBUTES &&
+           !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISREG(info.st_mode);
+#endif
+}
+
+static int host_directory_exists(const char *path) {
+#ifdef _WIN32
+    DWORD attributes = GetFileAttributesA(path);
+    return attributes != INVALID_FILE_ATTRIBUTES &&
+           (attributes & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISDIR(info.st_mode);
+#endif
+}
+
+static int host_self_path(char *out, size_t out_size) {
+#ifdef _WIN32
+    DWORD length = GetModuleFileNameA(NULL, out, (DWORD)out_size);
+    if (!length || length >= out_size) return 1;
+    out[length] = '\0';
+    return 0;
+#else
+    ssize_t length = readlink("/proc/self/exe", out, out_size - 1);
+    if (length <= 0 || (size_t)length >= out_size) return 1;
+    out[length] = '\0';
+    return 0;
+#endif
+}
+
 int main(int argc, char **argv) {
     const char *exe = NULL;
     const char *data = NULL;
@@ -162,10 +216,21 @@ int main(int argc, char **argv) {
     uint16_t langid = 0x0409u;
     int headless = -1;
     int opengl = -1;
+    int launcher = 0;
+    int check_mode = 0;
     int click_assist = -1;
     int native_midi = -1;
+    int window_width = -1;
+    int window_height = -1;
+    int render_width = -1;
+    int render_height = -1;
+    int fullscreen = -1;
+    int master_volume = -1;
+    int mute = -1;
     HostConfig config;
     host_config_init(&config);
+    char config_abs[4096] = "";
+    int config_loaded = 0;
     FILE *clicklog_file = NULL;
 
     for (int i = 1; i < argc; ++i) {
@@ -197,6 +262,10 @@ int main(int argc, char **argv) {
             preloads[npreloads++] = argv[++i];
         } else if (!strcmp(argv[i], "--headless")) {
             headless = 1;
+        } else if (!strcmp(argv[i], "--launcher")) {
+            launcher = 1;
+        } else if (!strcmp(argv[i], "--check")) {
+            check_mode = 1;
         } else if (!strcmp(argv[i], "--opengl")) {
             opengl = 1;
         } else if (!strcmp(argv[i], "--click-assist")) {
@@ -207,6 +276,41 @@ int main(int argc, char **argv) {
             native_midi = 1;
         } else if (!strcmp(argv[i], "--no-native-midi")) {
             native_midi = 0;
+        } else if (!strcmp(argv[i], "--width") && i + 1 < argc) {
+            if (parse_int_arg(argv[++i], 320, 7680, &window_width)) {
+                fprintf(stderr, "[host] invalid --width: %s\n", argv[i]);
+                return 2;
+            }
+        } else if (!strcmp(argv[i], "--height") && i + 1 < argc) {
+            if (parse_int_arg(argv[++i], 240, 4320, &window_height)) {
+                fprintf(stderr, "[host] invalid --height: %s\n", argv[i]);
+                return 2;
+            }
+        } else if (!strcmp(argv[i], "--render-width") && i + 1 < argc) {
+            if (parse_int_arg(argv[++i], 0, 7680, &render_width) ||
+                (render_width > 0 && render_width < 320)) {
+                fprintf(stderr, "[host] invalid --render-width: %s\n", argv[i]);
+                return 2;
+            }
+        } else if (!strcmp(argv[i], "--render-height") && i + 1 < argc) {
+            if (parse_int_arg(argv[++i], 0, 4320, &render_height) ||
+                (render_height > 0 && render_height < 240)) {
+                fprintf(stderr, "[host] invalid --render-height: %s\n", argv[i]);
+                return 2;
+            }
+        } else if (!strcmp(argv[i], "--fullscreen")) {
+            fullscreen = 1;
+        } else if (!strcmp(argv[i], "--windowed")) {
+            fullscreen = 0;
+        } else if (!strcmp(argv[i], "--volume") && i + 1 < argc) {
+            if (parse_int_arg(argv[++i], 0, 100, &master_volume)) {
+                fprintf(stderr, "[host] invalid --volume: %s\n", argv[i]);
+                return 2;
+            }
+        } else if (!strcmp(argv[i], "--mute")) {
+            mute = 1;
+        } else if (!strcmp(argv[i], "--unmute")) {
+            mute = 0;
         } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
             usage(argv[0]);
             return 0;
@@ -216,8 +320,8 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+    if (launcher && !config_path) config_path = "legochess.ini";
     if (config_path) {
-        char config_abs[4096];
         char config_error[512];
         if (absolute_path(config_path, config_abs, sizeof config_abs))
             return 2;
@@ -226,6 +330,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "[host] config: %s\n", config_error);
             return 2;
         }
+        config_loaded = 1;
         fprintf(stderr, "[host] config: %s\n", config_abs);
         if (!exe && config.have_exe) exe = config.exe;
         if (!data && config.have_data) data = config.data;
@@ -239,6 +344,40 @@ int main(int argc, char **argv) {
         if (opengl < 0 && config.opengl >= 0) opengl = config.opengl;
         if (headless < 0 && config.headless >= 0)
             headless = config.headless;
+    }
+    if (window_width < 0) window_width = config.window_width;
+    if (window_height < 0) window_height = config.window_height;
+    if (render_width < 0) render_width = config.render_width;
+    if (render_height < 0) render_height = config.render_height;
+    if ((render_width == 0) != (render_height == 0)) {
+        fprintf(stderr,
+                "[host] render resolution must be both 0 (match window) or both set\n");
+        return 2;
+    }
+    if (fullscreen < 0) fullscreen = config.fullscreen;
+    if (master_volume < 0) master_volume = config.master_volume;
+    if (mute < 0) mute = config.mute;
+    HostConfig runtime = config;
+    runtime.window_width = window_width;
+    runtime.window_height = window_height;
+    runtime.render_width = render_width;
+    runtime.render_height = render_height;
+    runtime.fullscreen = fullscreen;
+    runtime.master_volume = master_volume;
+    runtime.mute = mute;
+    runtime.click_assist = click_assist >= 0 ? click_assist : 0;
+    runtime.native_midi = native_midi >= 0 ? native_midi : 0;
+    if (launcher) {
+        if (!config_loaded) {
+            fprintf(stderr, "[host] --launcher requires a readable --config\n");
+            return 2;
+        }
+        char self_path[4096];
+        if (host_self_path(self_path, sizeof self_path)) {
+            fprintf(stderr, "[host] cannot determine the host executable path\n");
+            return 2;
+        }
+        return host_ui_launcher(&runtime, config_abs, self_path);
     }
     if (click_assist >= 0) {
         hle_extra_set_click_assist(click_assist);
@@ -286,6 +425,41 @@ int main(int argc, char **argv) {
         if (absolute_path(preloads[i], preload_abs[i], sizeof preload_abs[i])) {
             return 2;
         }
+    }
+
+    if (check_mode) {
+        int executable_ok = host_file_exists(exe_abs);
+        int data_ok = host_directory_exists(data_abs);
+        fprintf(stderr, "[check] config: %s\n",
+                config_loaded ? config_abs : "(command line)");
+        fprintf(stderr, "[check] executable: %s (%s)\n", exe_abs,
+                executable_ok ? "ok" : "missing");
+        fprintf(stderr, "[check] data: %s (%s)\n", data_abs,
+                data_ok ? "ok" : "missing");
+        fprintf(stderr, "[check] window: %dx%d%s\n", window_width, window_height,
+                fullscreen ? " fullscreen" : " windowed");
+        if (render_width > 0)
+            fprintf(stderr, "[check] render: %dx%d (offscreen target)\n",
+                    render_width, render_height);
+        else
+            fprintf(stderr, "[check] render: match window\n");
+        fprintf(stderr, "[check] master volume: %d%%%s\n", master_volume,
+                mute ? " (muted)" : "");
+        fprintf(stderr, "[check] click assist: %s\n",
+                runtime.click_assist ? "on" : "off");
+        fprintf(stderr, "[check] native MIDI: %s\n",
+                runtime.native_midi ? "WinMM" : "software synth");
+        fprintf(stderr, "[check] language: %s\n",
+                language ? language : (config.have_language ? config.language : "auto"));
+        fprintf(stderr, "[check] OpenGL renderer: %s\n", opengl ? "on" : "off");
+#ifdef LEGOCHESS_HAVE_FFMPEG
+        fprintf(stderr, "[check] FFmpeg movies: compiled in\n");
+#else
+        fprintf(stderr, "[check] FFmpeg movies: not compiled in\n");
+#endif
+        fprintf(stderr, "[check] result: %s\n",
+                executable_ok && data_ok ? "OK" : "FAILED");
+        return executable_ok && data_ok ? 0 : 1;
     }
 
     if (clicklog) {
@@ -354,15 +528,43 @@ int main(int argc, char **argv) {
     } else if (opengl) {
         fprintf(stderr, "[host] headless: OpenGL presentation is disabled\n");
     }
-    if (hle_screen_open("LEGO Chess", 0, headless) != 0) {
+    if (hle_screen_open("LEGO Chess", fullscreen, headless) != 0) {
         fprintf(stderr, "[host] cannot open the host screen\n");
         return 2;
     }
+    if (!headless) {
+        SDL_Window *window = hle_screen_sdl_window();
+        if (window && !fullscreen) {
+            SDL_SetWindowSize(window, window_width, window_height);
+            SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED,
+                                  SDL_WINDOWPOS_CENTERED);
+        }
+        if (window) {
+            int actual_w = 0, actual_h = 0;
+            SDL_GetWindowSize(window, &actual_w, &actual_h);
+            fprintf(stderr, "[host] window size: %dx%d\n", actual_w, actual_h);
+        }
+    }
+    {
+        float host_gain = mute ? 0.0f : (float)master_volume / 100.0f;
+        hle_dsound_set_master(host_gain);
+        midi_host_set_master(host_gain);
+    }
+    fprintf(stderr, "[host] display: %dx%d%s | master volume: %d%%%s\n",
+            window_width, window_height, fullscreen ? " (fullscreen)" : "",
+            master_volume, mute ? " (muted)" : "");
+    if (render_width > 0 && render_height > 0)
+        fprintf(stderr, "[host] render resolution: %dx%d\n",
+                render_width, render_height);
+    else
+        fprintf(stderr, "[host] render resolution: match window\n");
     if (opengl && !headless) {
+        renderer_gl_set_render_resolution(render_width, render_height);
         if (renderer_gl_init_display() != 0) {
             fprintf(stderr, "[host] cannot create the OpenGL display\n");
             return 2;
         }
+        host_ui_setup_overlay(&runtime, config_loaded ? config_abs : NULL);
     }
 
     if (recomp_host_boot_permissive(exe_abs) != 0) {

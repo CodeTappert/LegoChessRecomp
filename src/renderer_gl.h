@@ -18,4 +18,9 @@ int renderer_gl_prepare_screen(void);
  * the renderer's initial GL state.  Returns 0 on success. */
 int renderer_gl_init_display(void);
 
+/* Internal render resolution.  width and height of 0 mean "match the window"
+ * (the original direct-to-window path).  A fixed size renders the game into
+ * an offscreen target and scales it to the window. */
+void renderer_gl_set_render_resolution(int width, int height);
+
 #endif

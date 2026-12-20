@@ -44,6 +44,14 @@ int main(void) {
         "headless=no\r\n"
         "native_midi=1\r\n"
         "click_log=logs/click.log\r\n"
+        "window_width=1600\r\n"
+        "window_height=1200\r\n"
+        "render_width=1920\r\n"
+        "render_height=1440\r\n"
+        "fullscreen=yes\r\n"
+        "master_volume=35\r\n"
+        "mute=on\r\n"
+        "host_windows=build/host-x64-base/legochess_recomp.exe\r\n"
         "unknown_future_toggle=9\r\n",
         fp);
     fclose(fp);
@@ -54,6 +62,11 @@ int main(void) {
     int failed = check(cfg.click_assist == -1 && cfg.opengl == -1 &&
                            cfg.headless == -1 && cfg.native_midi == -1,
                        "init defaults");
+    failed |= check(cfg.window_width == 1280 && cfg.window_height == 960 &&
+                        cfg.render_width == 0 && cfg.render_height == 0 &&
+                        cfg.fullscreen == 0 && cfg.master_volume == 100 &&
+                        cfg.mute == 0,
+                    "display/audio defaults");
     int rc = host_config_load(path, &cfg, err, sizeof err);
     if (rc != 0) {
         fprintf(stderr, "host_config_selftest: load failed: %s\n", err);
@@ -74,7 +87,65 @@ int main(void) {
     failed |= check(cfg.have_click_log &&
                         strstr(cfg.click_log, "logs") != NULL,
                     "click_log path resolved");
+    failed |= check(cfg.window_width == 1600 && cfg.window_height == 1200 &&
+                        cfg.render_width == 1920 && cfg.render_height == 1440 &&
+                        cfg.fullscreen == 1 && cfg.master_volume == 35 &&
+                        cfg.mute == 1,
+                    "display/audio/render settings loaded");
 
+    HostConfig saved = cfg;
+    saved.window_width = 1024;
+    saved.window_height = 768;
+    saved.render_width = 1280;
+    saved.render_height = 960;
+    saved.fullscreen = 0;
+    saved.master_volume = 55;
+    saved.mute = 0;
+    saved.click_assist = 0;
+    saved.native_midi = 0;
+    failed |= check(host_config_save_settings(path, &saved, err,
+                                              sizeof err) == 0,
+                    "settings save");
+    HostConfig reloaded;
+    host_config_init(&reloaded);
+    failed |= check(host_config_load(path, &reloaded, err, sizeof err) == 0,
+                    "settings reload");
+    failed |= check(reloaded.window_width == 1024 &&
+                        reloaded.window_height == 768 &&
+                        reloaded.render_width == 1280 &&
+                        reloaded.render_height == 960 &&
+                        reloaded.fullscreen == 0 &&
+                        reloaded.master_volume == 55 &&
+                        reloaded.mute == 0 &&
+                        reloaded.click_assist == 0 &&
+                        reloaded.native_midi == 0,
+                    "saved settings round-trip");
+    failed |= check(reloaded.have_exe && reloaded.have_data &&
+                        strstr(reloaded.exe, "Lego Chess.exe") != NULL &&
+                        !strcmp(reloaded.language, "en"),
+                    "save preserved game paths/language");
+    FILE *check_file = fopen(path, "rb");
+    if (check_file) {
+        char text[8192];
+        size_t n = fread(text, 1, sizeof text - 1, check_file);
+        text[n] = '\0';
+        fclose(check_file);
+        failed |= check(strstr(text, "host_windows=") != NULL &&
+                            strstr(text, "unknown_future_toggle=9") != NULL,
+                        "save preserved launcher keys");
+    } else {
+        failed |= check(0, "reopen saved config");
+    }
+
+    fp = fopen(path, "wb");
+    if (fp) {
+        fputs("render_width=1280\n", fp);
+        fclose(fp);
+        HostConfig bad;
+        host_config_init(&bad);
+        failed |= check(host_config_load(path, &bad, err, sizeof err) != 0,
+                        "unpaired render resolution rejected");
+    }
     fp = fopen(path, "wb");
     if (fp) {
         fputs("this line has no equals sign\n", fp);

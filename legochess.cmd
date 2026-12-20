@@ -19,5 +19,14 @@ if not exist "%HOST%" (
   pause
   exit /b 1
 )
+rem With no extra arguments, open the GUI settings launcher. Command-line
+rem users and scripts keep the previous direct-launch behavior. Set
+rem LEGOCHESS_NO_LAUNCHER=1 to skip the GUI when double-clicking.
+if /i "%LEGOCHESS_NO_LAUNCHER%"=="1" goto direct
+if not "%~1"=="" goto direct
+"%HOST%" --config "%CFG%" --launcher
+goto done
+:direct
 "%HOST%" --config "%CFG%" %*
+:done
 endlocal

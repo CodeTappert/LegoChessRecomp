@@ -34,13 +34,12 @@ generated code live in ignored `game/` and `work/` directories.
   them, and the rooms render correctly.
 - **Linux x64 host builds and renders natively:** the same host source builds as
   an x86-64 ELF. On Alpine 3.20 (musl) with SDL2 2.28.5, SDL2_ttf 2.20.2,
-  FFmpeg 6.1.1 and Mesa 24.0.9 llvmpipe under Xvfb, the runtime self-tests, the
-  ADPCM decoder test, the config test and the MIDI synth test pass, the headless
-  host boots the user-supplied 2.06B executable and data, and the native OpenGL
-  driver captures 1280x960 profile frames. English, German and Italian localized
-  profile screens render correctly, the German and Italian 1.0 base hosts reach
-  their localized 3D rooms, and the startup AVI intro frames also render under
-  Xvfb.
+  FFmpeg 6.1.1 and Mesa 24.0.9 llvmpipe under Xvfb, the host's nine CTest checks
+  pass (including the new preflight and launcher-UI checks), the headless host
+  boots the user-supplied 2.06B executable and data, and the native OpenGL driver
+  captures 1280x960 profile frames. English, German and Italian localized profile
+  screens render correctly, the German and Italian 1.0 base hosts reach their
+  localized 3D rooms, and the startup AVI intro frames also render under Xvfb.
 - **Sound effects decode natively:** the startup ACM conversions decode the
   game's 4-bit MS ADPCM WAVs to real 16-bit PCM. Full and partial blocks,
   mono/stereo audio and the WAVEFORMATEX coefficient table are handled; the PCM
@@ -78,11 +77,25 @@ generated code live in ignored `game/` and `work/` directories.
   clicks validated the redirect and piece selection on Windows for 2.06B and all
   three base engines, and on the English base host under Linux/Xvfb. The host
   default stays off; the sample launcher config enables it.
+- **Launcher, F1 overlay and quality controls:** the platform launch scripts open
+  a GUI settings launcher when run with no arguments; extra CLI arguments keep
+  the previous direct launch. The launcher and the in-game F1 overlay expose
+  window resolution, an independent internal render resolution
+  (`render_width`/`render_height`, `0x0` = match window), fullscreen, master
+  volume and mute, click assist and native MIDI. Window/fullscreen, master
+  volume/mute and click assist apply live; render-target changes take effect on
+  the next frame and native MIDI takes effect on the next start. Settings persist
+  to `legochess.ini`. The internal render target draws the game offscreen and
+  scales it to any window, falling back to match-window if framebuffer objects
+  are unavailable. A `--check` mode validates config, game paths and build
+  options. Verified on Windows and Linux/Xvfb, including F1 key injection,
+  render-target switching and launcher host spawning.
 - **Optional follow-up validation and polish:** Story win/lose and outro cutscene
-  checks, deeper save/load and destination-click testing, and a console-less
-  release build are still worthwhile but are not required to run the port.
-  Port-side improvements are exposed through launcher/config toggles; the
-  optional click assist and native MIDI backend are examples.
+  checks, deeper save/load and destination-click testing, a GUI host/edition
+  picker, and a console-less release build are still worthwhile but are not
+  required to run the port. Port-side improvements are exposed through
+  launcher/config toggles; the optional click assist and native MIDI backend are
+  examples.
 - The default code target for all three languages is the official 2.06B
   executable; each supported 1.0 language also has its own lifted executable and
   host build. 2.06B is international and installs the same executable for every
@@ -225,10 +238,14 @@ is omitted and no FFmpeg development files are on the default search path, the
 host still builds and skips AVI movies. Pass `-DLEGOCHESS_WITH_FFMPEG=OFF` to
 force a movie-less build even when FFmpeg is installed.
 
-That produces the reusable `pcrecomp_hle` runtime, four upstream smoke tests
-(`win32hle_selftest`, `ddraw_selftest`, `dinput_selftest`, `dsound_selftest`),
-the host's `msadpcm_selftest` decoder test, `host_config_selftest` for the
-launcher configuration and `midi_selftest` for the software synth.
+That produces the reusable `pcrecomp_hle` runtime plus nine CTest checks: four
+upstream smoke tests (`win32hle_selftest`, `ddraw_selftest`, `dinput_selftest`,
+`dsound_selftest`), the host's `msadpcm_selftest` decoder test,
+`host_config_selftest` (config parsing/saving), `midi_selftest` (software synth),
+`host_check_selftest` (the built host's `--check` mode) and
+`launcher_ui_selftest` (launcher rendering under SDL's dummy video driver).
+These checks pass for the Windows x64 update, all three 1.0 base and the
+no-FFmpeg builds, and for the linked Linux x64 update and base builds.
 
 Lift the user-supplied 2.06B executable with pcrecomp's tools. The driver
 performs pcrecomp's normal discovery plus missing entry-point recovery. It also
@@ -437,38 +454,87 @@ SDL2 2.28.5, SDL2_ttf 2.20.2, FFmpeg 6.1.1 and Mesa 24.0.9 llvmpipe (OpenGL 4.5
 compatibility). The startup AVI intro frames were also rendered under Xvfb, and
 the German and Italian 1.0 base hosts reached their localized 3D rooms.
 
-### Launcher and configuration toggles
+### Launcher, F1 overlay and configuration toggles
 
 The repository root contains platform launchers and a shared INI file:
 
 - Windows: run `legochess.cmd` (uses `build/host-x64/legochess_recomp.exe`).
 - Linux: run `./legochess.sh` (uses `build/linux-x64/legochess_recomp`).
-- Both pass `legochess.ini` to the host as `--config`. Set
-  `LEGOCHESS_CONFIG` to use another file, or pass CLI options after the launcher;
-  command-line options override the file.
+- Run with no arguments and the script opens the GUI settings launcher. Set
+  `LEGOCHESS_NO_LAUNCHER=1`, or pass CLI options, to skip the GUI and launch
+  directly as before. The GUI launcher starts the same host binary the script
+  selected.
+- Both pass `legochess.ini` to the host as `--config`; set `LEGOCHESS_CONFIG` to
+  use another file. Command-line options override the file in direct mode.
+- The current host/edition is selected with `host_windows` / `host_linux` and the
+  `exe` / `data` keys; the launcher configures that selected host. A GUI
+  host/edition picker is not implemented yet.
 
 Supported `legochess.ini` keys are `exe`, `data`, `language` (`auto`, `en`, `de`,
-`it`), `opengl`, `headless`, `click_assist`, `native_midi` and `click_log`.
-Relative paths are resolved against the config file. The sample uses `game/en`,
-the native renderer, automatic language selection, `click_assist=1` and
-`native_midi=0`; set `click_assist=0` for the original square-only hit test, or
-`native_midi=1` to try a native WinMM MIDI device. The host's own default is off
-for both optional improvements; the software MIDI synth is the default backend.
-Optional features are exposed as toggles here.
+`it`), `opengl`, `headless`, `click_assist`, `native_midi`, `window_width`,
+`window_height`, `render_width`, `render_height`, `fullscreen`, `master_volume`,
+`mute` and `click_log`. Relative paths are resolved against the config file. The
+sample uses `game/en`, the native renderer, automatic language selection,
+`click_assist=1` and `native_midi=0`; set `click_assist=0` for the original
+square-only hit test, or `native_midi=1` to try a native WinMM MIDI device. The
+host's own default is off for both optional improvements; the software MIDI synth
+is the default backend. The launcher window is controllable with
+Up/Down/Left/Right/Enter/Esc or with the on-screen `<`/`>` arrows and Play/Quit
+buttons.
 
-Developer-only test switches, not launcher configuration: `LEGOCHESS_GL_TEST_HIDDEN=1`
-hides the OpenGL window for automated runs; `LEGOCHESS_MEDIA_SKIP=1` makes AVI
-opens fail so the startup movies are skipped; `LEGOCHESS_GL_AUTO_MOVIE_WAIT_MS`
-adjusts how long the auto-profile harness waits for the startup AVI sequence
-before injecting input; `LEGOCHESS_CLICK_ASSIST_TRACE=1` logs each click-assist
-decision and the engine-specific board state; and
-`LEGOCHESS_GL_CLICK_SCRIPT=<file>` runs a developer wait/board/media/move/click/
-clicknow script (coordinates in the 640x480 game space) through SDL input
-injection; `board` dumps engine-specific board state and `media 0`/`media 1`
-turns runtime AVI skipping off/on. With `LEGOCHESS_GL_AUTO_PROFILE=1` the script
-starts after the auto profile flow enters the room; otherwise it starts after
-`LEGOCHESS_GL_CLICK_SCRIPT_START_MS` (default 6000 ms). The board/UI global
-fields in the generic `--clicklog` stream are the 2.06B addresses; use
+The two resolution settings are independent:
+
+- `window_width` / `window_height` set the windowed window size.
+- `render_width` / `render_height` set the internal render size. `0x0` renders at
+  the window size (the original direct path); a fixed size such as `640x480`,
+  `1280x960` or `1920x1440` draws the game into an offscreen color/depth target
+  and scales it into the window. If framebuffer objects are unavailable, the host
+  logs the fallback and renders at the window size.
+
+`fullscreen=1` (or `--fullscreen`) starts fullscreen; fullscreen uses the desktop
+for the window while the render target keeps its selected internal size.
+`master_volume` (0..100) and `mute` scale the DirectSound/movie/software-MIDI mix
+and the native WinMM MIDI volume. `--width`, `--height`, `--render-width`,
+`--render-height`, `--fullscreen`/`--windowed`, `--volume`, `--mute`/`--unmute`
+provide direct CLI overrides.
+
+In game, press F1 to open the settings overlay (F1 or Esc closes it): Up/Down
+selects a row, Left/Right changes it, and Enter/Space toggles or advances it.
+Window resolution, fullscreen, master volume, mute and click assist apply live.
+Render-resolution changes activate an offscreen target on the next frame. Native
+MIDI is saved for the next start because switching an active WinMM device is not
+safe. The overlay blocks game input while open and autosaves changes to the
+configured legochess.ini (or runs runtime-only when launched without a config).
+
+For a preflight check of the configuration, paths and build options, run:
+
+```powershell
+build/host-x64/legochess_recomp.exe --check --config legochess.ini
+```
+
+`--check` reports the executable/data paths, window and render settings, audio,
+click-assist/native-MIDI toggles, language, OpenGL and FFmpeg build state, and
+returns nonzero if the executable or data directory is missing.
+
+Developer-only test switches, not launcher configuration:
+`LEGOCHESS_GL_TEST_HIDDEN=1` hides the OpenGL window for automated runs;
+`LEGOCHESS_MEDIA_SKIP=1` makes AVI opens fail so the startup movies are skipped;
+`LEGOCHESS_GL_AUTO_MOVIE_WAIT_MS` adjusts how long the auto-profile harness waits
+for the startup AVI sequence before injecting input;
+`LEGOCHESS_CLICK_ASSIST_TRACE=1` logs each click-assist decision and the
+engine-specific board state; and `LEGOCHESS_GL_CLICK_SCRIPT=<file>` runs a
+developer wait/board/media/move/click/clicknow/key script (coordinates in the
+640x480 game space, `key` names such as `f1`, `up`, `right`, `enter` and `esc`)
+through SDL input injection; `board` dumps engine-specific board state and
+`media 0`/`media 1` turns runtime AVI skipping off/on. With
+`LEGOCHESS_GL_AUTO_PROFILE=1` the script starts after the auto profile flow enters
+the room; otherwise it starts after `LEGOCHESS_GL_CLICK_SCRIPT_START_MS` (default
+6000 ms). `LEGOCHESS_UI_OPEN_OVERLAY=1` opens the F1 overlay at startup,
+`LEGOCHESS_UI_TEST_HIDDEN=1` hides the launcher window,
+`LEGOCHESS_LAUNCHER_DUMP=<file.bmp>` renders the launcher UI to a BMP and exits
+without spawning (used by CTest), and `LEGOCHESS_LAUNCHER_AUTOPLAY=1` skips the UI
+wait and attempts to launch for smoke tests. The board/UI global fields in the
+generic `--clicklog` stream are the 2.06B addresses; use
 `LEGOCHESS_CLICK_ASSIST_TRACE` for engine-specific board state on base hosts.
 
 ### Current limitations
@@ -519,8 +585,9 @@ fields in the generic `--clicklog` stream are the 2.06B addresses; use
   explicit `--language`/`--langid`); the launcher wrappers read `legochess.ini`
   and use the same config file. A console-less release build still needs work.
 - The Linux host builds and has been verified headlessly and under Xvfb/Mesa;
-  MIDI music and the startup AVI movie sequence render there. Full Linux
-  gameplay/audio parity and a packaged distribution still need work.
+  MIDI music, the startup AVI movie sequence, the launcher UI, the F1 overlay
+  with key injection and the live FBO render-target switch were exercised there.
+  Full Linux gameplay/audio parity and a packaged distribution still need work.
 
 ## Repository layout
 
@@ -543,6 +610,9 @@ patches/
   pcrecomp-win64-host.patch pcrecomp runtime changes needed by the host
 src/
   host_main.c               x64 host driver
+  host_config.c             launcher INI parser/saver
+  host_ui.c                 settings launcher and in-game F1 overlay
+  renderer_gl.c             native OpenGL renderer and offscreen render targets
   hle_extra.c               game-specific Win32 shims
 tools/
   lift_game.py              pcrecomp lifting driver with entry-point recovery

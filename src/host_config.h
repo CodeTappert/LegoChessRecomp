@@ -21,6 +21,13 @@ typedef struct HostConfig {
     int opengl;
     int headless;
     int native_midi;
+    int window_width;
+    int window_height;
+    int render_width;                 /* 0x0: render at the window size */
+    int render_height;
+    int fullscreen;
+    int master_volume;               /* 0..100 */
+    int mute;
 } HostConfig;
 
 void host_config_init(HostConfig *cfg);
@@ -28,5 +35,11 @@ void host_config_init(HostConfig *cfg);
  * against the directory containing it. Returns 0 on success. */
 int host_config_load(const char *path, HostConfig *cfg,
                      char *err, size_t err_size);
+/* Update the display/audio/feature settings in an existing config file while
+ * preserving the paths, host selection, comments and unknown keys.  Missing
+ * setting keys are appended.  Pass click_assist or native_midi as -1 to leave
+ * their existing lines alone. Returns 0 on success. */
+int host_config_save_settings(const char *path, const HostConfig *cfg,
+                              char *err, size_t err_size);
 
 #endif

@@ -33,6 +33,9 @@ typedef struct {
 
 /* Launcher/CLI preference; -1 leaves the environment/default in charge. */
 void midi_host_set_native_enabled(int enabled);
+/* Host master volume for the native backend; the software synth is scaled by
+ * the DirectSound mixer master. 0..1. */
+void midi_host_set_master(float gain);
 
 midi_host *midi_host_open(unsigned device_id, midi_host_event_fn event,
                           void *user, unsigned *error);

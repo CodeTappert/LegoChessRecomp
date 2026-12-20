@@ -28,4 +28,7 @@ if [ ! -x "$host" ]; then
     exit 1
 fi
 
-exec "$host" --config "$config" "$@"
+if [ "${LEGOCHESS_NO_LAUNCHER:-0}" = "1" ] || [ "$#" -gt 0 ]; then
+    exec "$host" --config "$config" "$@"
+fi
+exec "$host" --config "$config" --launcher

@@ -23,6 +23,7 @@
 #include <SDL_opengl.h>
 
 #include "renderer_gl.h"
+#include "host_ui.h"
 #include "win32hle.h"
 
 extern void hle_extra_dump_board(void);
@@ -78,6 +79,32 @@ static int g_gl_ready;
 static GLuint g_gl_textures[GL_MAX_RENDER_TEXTURES];
 static uint8_t g_gl_texture_has_alpha[GL_MAX_RENDER_TEXTURES];
 static int g_drawable_w, g_drawable_h;
+/* Internal render resolution.  Zeroes mean "render into the window" and keep
+ * the original direct path.  A fixed size draws the game into an FBO, then
+ * scales that target into the window. */
+static int g_render_width_request;
+static int g_render_height_request;
+static int g_fbo_supported;
+static int g_fbo_loaded;
+static int g_fbo_active;
+static GLuint g_fbo;
+static GLuint g_fbo_texture;
+static GLuint g_fbo_depth;
+static int g_fbo_width;
+static int g_fbo_height;
+typedef struct {
+    PFNGLGENFRAMEBUFFERSPROC gen_framebuffers;
+    PFNGLBINDFRAMEBUFFERPROC bind_framebuffer;
+    PFNGLDELETEFRAMEBUFFERSPROC delete_framebuffers;
+    PFNGLCHECKFRAMEBUFFERSTATUSPROC check_framebuffer_status;
+    PFNGLFRAMEBUFFERTEXTURE2DPROC framebuffer_texture2d;
+    PFNGLGENRENDERBUFFERSPROC gen_renderbuffers;
+    PFNGLBINDRENDERBUFFERPROC bind_renderbuffer;
+    PFNGLRENDERBUFFERSTORAGEPROC renderbuffer_storage;
+    PFNGLFRAMEBUFFERRENDERBUFFERPROC framebuffer_renderbuffer;
+    PFNGLDELETERENDERBUFFERSPROC delete_renderbuffers;
+} GlFboApi;
+static GlFboApi g_fbo_api;
 static uint32_t g_frame_number;
 static volatile uint32_t g_movie_first_ms;
 static volatile uint32_t g_movie_last_ms;
@@ -239,6 +266,29 @@ int renderer_gl_prepare_screen(void) {
     return 0;
 }
 
+static void gl_set_view(int width, int height);
+static void gl_update_window_picture(void);
+static void gl_update_view(void);
+static int gl_load_fbo_api(void);
+static int gl_apply_render_target(void);
+static void gl_present_fbo_to_window(void);
+
+void renderer_gl_set_render_resolution(int width, int height) {
+    if (width <= 0 || height <= 0) {
+        width = 0;
+        height = 0;
+    }
+    g_render_width_request = width;
+    g_render_height_request = height;
+    if (verbose()) {
+        if (width > 0)
+            fprintf(stderr, "[gl] render resolution requested: %dx%d\n",
+                    width, height);
+        else
+            fprintf(stderr, "[gl] render resolution requested: match window\n");
+    }
+}
+
 int renderer_gl_init_display(void) {
     if (g_gl_ready) return 0;
 
@@ -288,30 +338,231 @@ int renderer_gl_init_display(void) {
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 
+    gl_load_fbo_api();
+    gl_apply_render_target();
+
     fprintf(stderr, "[gl] OpenGL %s | %s\n",
             glGetString(GL_VERSION) ? (const char *)glGetString(GL_VERSION) : "?",
             glGetString(GL_RENDERER) ? (const char *)glGetString(GL_RENDERER) : "?");
     return 0;
 }
 
-static void gl_update_view(void) {
-    int dw = 0, dh = 0;
-    if (!g_gl_ready || !g_window) return;
-    SDL_GL_GetDrawableSize(g_window, &dw, &dh);
-    if (dw <= 0 || dh <= 0) return;
-
-    glViewport(0, 0, dw, dh);
+static void gl_set_view(int width, int height) {
+    if (!g_gl_ready || width <= 0 || height <= 0) return;
+    glViewport(0, 0, width, height);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     glOrtho(0.0, (double)GL_SCREEN_WIDTH, (double)GL_SCREEN_HEIGHT, 0.0, -1.0, 1.0);
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
+}
 
+static void gl_update_window_picture(void) {
+    int dw = 0, dh = 0;
+    if (!g_gl_ready || !g_window) return;
+    SDL_GL_GetDrawableSize(g_window, &dw, &dh);
+    if (dw <= 0 || dh <= 0) return;
     if (dw != g_drawable_w || dh != g_drawable_h) {
         g_drawable_w = dw;
         g_drawable_h = dh;
         hle_screen_gl_picture((int)GL_SCREEN_WIDTH, (int)GL_SCREEN_HEIGHT, 0, 0, dw, dh);
     }
+}
+
+static void gl_update_view(void) {
+    if (!g_gl_ready || !g_window) return;
+    gl_update_window_picture();
+    if (g_fbo_active && g_fbo)
+        gl_set_view(g_fbo_width, g_fbo_height);
+    else
+        gl_set_view(g_drawable_w, g_drawable_h);
+}
+
+static void *gl_fbo_symbol(const char *core, const char *extension) {
+    void *address = SDL_GL_GetProcAddress(core);
+    if (!address && extension) address = SDL_GL_GetProcAddress(extension);
+    return address;
+}
+
+static int gl_load_fbo_api(void) {
+    if (g_fbo_loaded) return g_fbo_supported;
+    g_fbo_loaded = 1;
+    memset(&g_fbo_api, 0, sizeof g_fbo_api);
+    g_fbo_api.gen_framebuffers =
+        (PFNGLGENFRAMEBUFFERSPROC)gl_fbo_symbol("glGenFramebuffers", "glGenFramebuffersEXT");
+    g_fbo_api.bind_framebuffer =
+        (PFNGLBINDFRAMEBUFFERPROC)gl_fbo_symbol("glBindFramebuffer", "glBindFramebufferEXT");
+    g_fbo_api.delete_framebuffers =
+        (PFNGLDELETEFRAMEBUFFERSPROC)gl_fbo_symbol("glDeleteFramebuffers", "glDeleteFramebuffersEXT");
+    g_fbo_api.check_framebuffer_status =
+        (PFNGLCHECKFRAMEBUFFERSTATUSPROC)gl_fbo_symbol("glCheckFramebufferStatus", "glCheckFramebufferStatusEXT");
+    g_fbo_api.framebuffer_texture2d =
+        (PFNGLFRAMEBUFFERTEXTURE2DPROC)gl_fbo_symbol("glFramebufferTexture2D", "glFramebufferTexture2DEXT");
+    g_fbo_api.gen_renderbuffers =
+        (PFNGLGENRENDERBUFFERSPROC)gl_fbo_symbol("glGenRenderbuffers", "glGenRenderbuffersEXT");
+    g_fbo_api.bind_renderbuffer =
+        (PFNGLBINDRENDERBUFFERPROC)gl_fbo_symbol("glBindRenderbuffer", "glBindRenderbufferEXT");
+    g_fbo_api.renderbuffer_storage =
+        (PFNGLRENDERBUFFERSTORAGEPROC)gl_fbo_symbol("glRenderbufferStorage", "glRenderbufferStorageEXT");
+    g_fbo_api.framebuffer_renderbuffer =
+        (PFNGLFRAMEBUFFERRENDERBUFFERPROC)gl_fbo_symbol("glFramebufferRenderbuffer", "glFramebufferRenderbufferEXT");
+    g_fbo_api.delete_renderbuffers =
+        (PFNGLDELETERENDERBUFFERSPROC)gl_fbo_symbol("glDeleteRenderbuffers", "glDeleteRenderbuffersEXT");
+    g_fbo_supported = g_fbo_api.gen_framebuffers && g_fbo_api.bind_framebuffer &&
+                      g_fbo_api.delete_framebuffers &&
+                      g_fbo_api.check_framebuffer_status &&
+                      g_fbo_api.framebuffer_texture2d &&
+                      g_fbo_api.gen_renderbuffers &&
+                      g_fbo_api.bind_renderbuffer &&
+                      g_fbo_api.renderbuffer_storage &&
+                      g_fbo_api.framebuffer_renderbuffer &&
+                      g_fbo_api.delete_renderbuffers;
+    if (!g_fbo_supported)
+        fprintf(stderr,
+                "[gl] framebuffer objects unavailable; render resolution will match the window\n");
+    return g_fbo_supported;
+}
+
+static void gl_fbo_destroy(void) {
+    if (g_fbo_api.bind_framebuffer)
+        g_fbo_api.bind_framebuffer(GL_FRAMEBUFFER, 0);
+    if (g_fbo && g_fbo_api.delete_framebuffers)
+        g_fbo_api.delete_framebuffers(1, &g_fbo);
+    if (g_fbo_depth && g_fbo_api.delete_renderbuffers)
+        g_fbo_api.delete_renderbuffers(1, &g_fbo_depth);
+    if (g_fbo_texture) glDeleteTextures(1, &g_fbo_texture);
+    g_fbo = 0;
+    g_fbo_texture = 0;
+    g_fbo_depth = 0;
+    g_fbo_width = 0;
+    g_fbo_height = 0;
+    g_fbo_active = 0;
+}
+
+static int gl_fbo_create(int width, int height) {
+    if (!g_fbo_supported) return 0;
+    GLint previous_texture = 0, previous_renderbuffer = 0, previous_framebuffer = 0;
+    GLuint texture = 0, depth = 0, framebuffer = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous_texture);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &previous_renderbuffer);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_framebuffer);
+
+    glGenTextures(1, &texture);
+    if (texture) {
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, NULL);
+    }
+    g_fbo_api.gen_renderbuffers(1, &depth);
+    if (depth) {
+        g_fbo_api.bind_renderbuffer(GL_RENDERBUFFER, depth);
+        g_fbo_api.renderbuffer_storage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16,
+                                       width, height);
+    }
+    g_fbo_api.gen_framebuffers(1, &framebuffer);
+    GLenum status = GL_FRAMEBUFFER_UNSUPPORTED;
+    if (framebuffer && texture && depth) {
+        g_fbo_api.bind_framebuffer(GL_FRAMEBUFFER, framebuffer);
+        g_fbo_api.framebuffer_texture2d(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                        GL_TEXTURE_2D, texture, 0);
+        g_fbo_api.framebuffer_renderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                           GL_RENDERBUFFER, depth);
+        status = g_fbo_api.check_framebuffer_status(GL_FRAMEBUFFER);
+    }
+    glBindTexture(GL_TEXTURE_2D, (GLuint)previous_texture);
+    g_fbo_api.bind_renderbuffer(GL_RENDERBUFFER, (GLuint)previous_renderbuffer);
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        fprintf(stderr, "[gl] %dx%d render target incomplete (0x%X)\n",
+                width, height, (unsigned)status);
+        g_fbo_api.bind_framebuffer(GL_FRAMEBUFFER, (GLuint)previous_framebuffer);
+        if (framebuffer) g_fbo_api.delete_framebuffers(1, &framebuffer);
+        if (depth) g_fbo_api.delete_renderbuffers(1, &depth);
+        if (texture) glDeleteTextures(1, &texture);
+        return 0;
+    }
+    g_fbo = framebuffer;
+    g_fbo_texture = texture;
+    g_fbo_depth = depth;
+    g_fbo_width = width;
+    g_fbo_height = height;
+    g_fbo_active = 1;
+    fprintf(stderr, "[gl] FBO render target created: %dx%d\n", width, height);
+    return 1;
+}
+
+static int gl_apply_render_target(void) {
+    if (!g_gl_ready || !g_window) return 0;
+    int want_width = g_render_width_request;
+    int want_height = g_render_height_request;
+    int want_fbo = want_width > 0 && want_height > 0;
+    int was_active = g_fbo_active;
+    int was_width = g_fbo_width;
+    int was_height = g_fbo_height;
+
+    if (want_fbo && g_fbo_supported) {
+        if (g_fbo && (g_fbo_width != want_width || g_fbo_height != want_height))
+            gl_fbo_destroy();
+        if (!g_fbo && !gl_fbo_create(want_width, want_height)) {
+            g_fbo_api.bind_framebuffer(GL_FRAMEBUFFER, 0);
+            g_fbo_supported = 0;
+            want_fbo = 0;
+            fprintf(stderr,
+                    "[gl] fixed render resolution unavailable; falling back to window\n");
+        }
+        if (g_fbo) {
+            g_fbo_active = 1;
+            g_fbo_api.bind_framebuffer(GL_FRAMEBUFFER, g_fbo);
+            gl_update_view();
+            if (!was_active || was_width != g_fbo_width ||
+                was_height != g_fbo_height)
+                fprintf(stderr,
+                        "[gl] render target: %dx%d FBO -> window %dx%d\n",
+                        g_fbo_width, g_fbo_height, g_drawable_w,
+                        g_drawable_h);
+            return 1;
+        }
+    }
+
+    g_fbo_active = 0;
+    if (g_fbo) gl_fbo_destroy();
+    if (g_fbo_supported) g_fbo_api.bind_framebuffer(GL_FRAMEBUFFER, 0);
+    gl_update_view();
+    if (was_active)
+        fprintf(stderr, "[gl] render target: window %dx%d\n",
+                g_drawable_w, g_drawable_h);
+    return 0;
+}
+
+static void gl_present_fbo_to_window(void) {
+    if (!g_fbo_active || !g_fbo || !g_fbo_api.bind_framebuffer) return;
+    gl_update_window_picture();
+    if (g_drawable_w <= 0 || g_drawable_h <= 0) return;
+    g_fbo_api.bind_framebuffer(GL_FRAMEBUFFER, 0);
+    gl_set_view(g_drawable_w, g_drawable_h);
+
+    glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT |
+                 GL_TEXTURE_BIT | GL_CURRENT_BIT | GL_SCISSOR_BIT);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_ALPHA_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glBindTexture(GL_TEXTURE_2D, g_fbo_texture);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0.0f, 1.0f); glVertex2f(0.0f, 0.0f);
+    glTexCoord2f(1.0f, 1.0f); glVertex2f(GL_SCREEN_WIDTH, 0.0f);
+    glTexCoord2f(1.0f, 0.0f); glVertex2f(GL_SCREEN_WIDTH, GL_SCREEN_HEIGHT);
+    glTexCoord2f(0.0f, 0.0f); glVertex2f(0.0f, GL_SCREEN_HEIGHT);
+    glEnd();
+    glPopAttrib();
 }
 
 static float guest_float(uint32_t va);
@@ -966,10 +1217,26 @@ static void auto_push_button(int x, int y, int down) {
     SDL_PushEvent(&e);
 }
 
+static SDL_Scancode auto_named_scancode(const char *name) {
+    if (!SDL_strcasecmp(name, "f1")) return SDL_SCANCODE_F1;
+    if (!SDL_strcasecmp(name, "f11")) return SDL_SCANCODE_F11;
+    if (!SDL_strcasecmp(name, "f12")) return SDL_SCANCODE_F12;
+    if (!SDL_strcasecmp(name, "esc") || !SDL_strcasecmp(name, "escape"))
+        return SDL_SCANCODE_ESCAPE;
+    if (!SDL_strcasecmp(name, "up")) return SDL_SCANCODE_UP;
+    if (!SDL_strcasecmp(name, "down")) return SDL_SCANCODE_DOWN;
+    if (!SDL_strcasecmp(name, "left")) return SDL_SCANCODE_LEFT;
+    if (!SDL_strcasecmp(name, "right")) return SDL_SCANCODE_RIGHT;
+    if (!SDL_strcasecmp(name, "enter") || !SDL_strcasecmp(name, "return"))
+        return SDL_SCANCODE_RETURN;
+    if (!SDL_strcasecmp(name, "space")) return SDL_SCANCODE_SPACE;
+    return SDL_SCANCODE_UNKNOWN;
+}
+
 /* Developer-only input script runner.  The format matches the old manual
- * click tests: wait <ms>, click <x> <y>, clicknow <x> <y>, move <x> <y>, with
- * coordinates in the game's 640x480 space.  It is started after the automatic
- * profile flow has entered the room. */
+ * click tests: wait <ms>, click <x> <y>, clicknow <x> <y>, move <x> <y>,
+ * key <name>, with coordinates in the game's 640x480 space.  It is started
+ * after the automatic profile flow has entered the room. */
 static void auto_run_click_script(void) {
     const char *path = getenv("LEGOCHESS_GL_CLICK_SCRIPT");
     if (!path || !*path) return;
@@ -1040,6 +1307,25 @@ static void auto_run_click_script(void) {
                 auto_push_button(x, y, 0);
                 SDL_Delay(250);
             }
+        } else if (!strcmp(command, "key")) {
+            char name[32];
+            if (sscanf(p, "%*23s %31s", name) != 1) {
+                fprintf(stderr, "[auto] script line %d: bad key\n", line_no);
+                continue;
+            }
+            SDL_Scancode scancode = auto_named_scancode(name);
+            if (scancode == SDL_SCANCODE_UNKNOWN) {
+                fprintf(stderr, "[auto] script line %d: unknown key %s\n",
+                        line_no, name);
+                continue;
+            }
+            fprintf(stderr, "[auto] script key %s (frame %u)\n", name,
+                    (unsigned)g_frame_number);
+            SDL_Keycode key = SDL_GetKeyFromScancode(scancode);
+            auto_push_key(key, scancode, 1);
+            SDL_Delay(80);
+            auto_push_key(key, scancode, 0);
+            SDL_Delay(120);
         } else {
             fprintf(stderr, "[auto] script line %d: unknown command %s\n",
                     line_no, command);
@@ -1485,6 +1771,8 @@ static void gl_slot_dispatch(int index) {
             }
             gl_update_view();
             gl_auto_input_start();
+            if (g_fbo_active) gl_present_fbo_to_window();
+            host_ui_overlay_draw_gl();
             gl_capture_frame();
             if (inputlog_enabled() && g_frame_number % 60u == 0u) {
                 int hx, hy;
@@ -1501,6 +1789,7 @@ static void gl_slot_dispatch(int index) {
             ++g_frame_number;
             g_framelog_count = 0;
             if (g_window) SDL_GL_SwapWindow(g_window);
+            gl_apply_render_target();
             break;
         case 0x74:
             gl_draw_triangle(args[0]);

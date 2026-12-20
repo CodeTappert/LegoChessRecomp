@@ -150,7 +150,7 @@ static void dump_tca(uint32_t tca, uint32_t id) {
         if (dir) {
             char path[512];
             snprintf(path, sizeof path,
-                     "%s\\tca_%02d_id%u_%ux%u_fmt%u.bin", dir, g_tca_dumps,
+                     "%s/tca_%02d_id%u_%ux%u_fmt%u.bin", dir, g_tca_dumps,
                      (unsigned)id, (unsigned)width, (unsigned)height,
                      (unsigned)format);
             FILE *f = fopen(path, "wb");
@@ -810,7 +810,7 @@ static int capture_requested_path(char *path, size_t n) {
                 if (value == g_frame_number) {
                     const char *dir = getenv("LEGOCHESS_GL_SHOT_DIR");
                     if (dir) {
-                        snprintf(path, n, "%s\\frame_%05u.bmp", dir,
+                        snprintf(path, n, "%s/frame_%05u.bmp", dir,
                                  (unsigned)g_frame_number);
                     } else {
                         const char *prefix = getenv("LEGOCHESS_GL_SHOT");

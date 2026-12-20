@@ -2,7 +2,8 @@
 
 A clean-room host and static-recompilation build pipeline for the 1998 Windows
 game LEGO Chess. The goal is a native Windows x64 port with an OpenGL/Vulkan
-renderer (no DirectDraw/Direct3D/Glide wrapper), followed by a Linux build.
+renderer (no DirectDraw/Direct3D/Glide wrapper), and a Linux build as the second
+target.
 
 The repository contains no game data. Users must supply their own ISO and the
 official 2.06B update. Extracted data and generated code live in ignored `game/`
@@ -23,10 +24,16 @@ and `work/` directories.
   3D objects, the Story game map and the Story game board. The tested 2.06B boot
   passes the CD check, loads the UI string table and runs in English; setup and
   host language selection support German and Italian data sets.
+- **Linux x64 host builds and renders natively:** the same host source builds as
+  an x86-64 ELF. On Alpine 3.20 (musl) with SDL2 2.28.5, SDL2_ttf 2.20.2 and
+  Mesa 24.0.9 llvmpipe under Xvfb, the four runtime self-tests pass, the
+  headless host boots the user-supplied 2.06B executable and data, and the
+  native OpenGL driver captures 1280x960 profile frames. English, German and
+  Italian localized profile screens render correctly.
 - **Still in progress:** the audio path still has bring-up stubs for 4-bit ADPCM
   decoding, MIDI music and AVI intro playback. Full chess gameplay and save/load
-  validation, automatic language selection from the extraction manifest, and
-  the Linux host target remain.
+  validation, automatic language selection from the extraction manifest, and a
+  packaged launcher remain.
 - The shared code target for all three languages is the official 2.06B
   executable. The localized 1.0 executables differ; 2.06B is international and
   installs the same executable for every language. Language differences live in
@@ -193,6 +200,58 @@ LANGID (for example `0x0407`). The host overrides `GetSystemDefaultLangID`
 because the 2.06B executable chooses its language from the primary Windows
 language.
 
+### Linux host build
+
+The same CMake target builds on x86-64 Linux when the generated module is
+present. It needs a C compiler, CMake, Ninja (or Make), Python 3, SDL2,
+SDL2_ttf and OpenGL development headers. Debian/Ubuntu:
+
+```sh
+sudo apt-get install build-essential cmake ninja-build python3 \
+  libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev
+```
+
+Alpine:
+
+```sh
+apk add build-base cmake ninja python3 pkgconf sdl2-dev sdl2_ttf-dev mesa-dev
+```
+
+Build the host with the helper (it defaults to the generated module in
+`work/en/recomp`; override that with `LEGOCHESS_RECOMP_DIR`):
+
+```sh
+tools/build_linux.sh
+```
+
+Or manually:
+
+```sh
+cmake -S . -B build/linux-x64 -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DLEGOCHESS_RECOMP_DIR=work/en/recomp
+cmake --build build/linux-x64 -j 8
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+  ctest --test-dir build/linux-x64 --output-on-failure
+```
+
+Run the Linux host:
+
+```sh
+./build/linux-x64/legochess_recomp --exe "game/en/Lego Chess.exe" \
+  --data game/en --opengl
+
+./build/linux-x64/legochess_recomp --exe "game/de/Lego Chess.exe" \
+  --data game/de --opengl --language de
+./build/linux-x64/legochess_recomp --exe "game/it/Lego Chess.exe" \
+  --data game/it --opengl --language it
+```
+
+For a windowless smoke test, add `--headless` and set
+`SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy` when there is no display. A
+renderer check without a desktop can run under Xvfb with Mesa's software
+renderer; the verified setup was Alpine 3.20, GCC 13.2.1, CMake 3.29.3,
+SDL2 2.28.5, SDL2_ttf 2.20.2 and Mesa 24.0.9 llvmpipe (OpenGL 4.5 compatibility).
+
 ### Current limitations
 
 - The native renderer handles the KLib polygon slots and the single-triangle
@@ -213,7 +272,8 @@ language.
   hover timing still needs a proper fix.
 - Language selection is a host option; the extraction manifest records the
   language, but there is no launcher yet that passes it automatically.
-- The Linux host target has not been built.
+- The Linux host builds and has been verified headlessly and under Xvfb/Mesa;
+  full Linux gameplay/audio parity and a packaged distribution still need work.
 
 ## Repository layout
 

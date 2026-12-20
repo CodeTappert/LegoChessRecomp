@@ -1,4 +1,4 @@
-# Windows x64 host bring-up notes
+# Windows x64 and Linux host bring-up notes
 
 Date: 2026-12-20  
 Base: pcrecomp `5c61db4c98cded9c79acb5ff98dea9b907527f4b` (Git submodule at
@@ -11,6 +11,9 @@ a 64-bit Windows host. The host registers a virtual `KLIB_OpenGL_PlugIn.dll`;
 the engine's OpenGL plugin probe succeeds and every render driver slot is served
 by the native OpenGL backend. No retail DirectDraw/Direct3D/Glide/software
 renderer plugin is installed or loaded in the supported setup.
+
+The same host source also builds as an x86-64 Linux ELF and runs under Linux;
+see [Linux host](#linux-host) below.
 
 The tested English 2.06B boot and menus:
 
@@ -29,9 +32,33 @@ Implementing that primitive filled the missing 3D objects (chair,
 doorway/outdoor view, king, chess table, book, globe and story board).
 
 German and Italian data sets are supported by setup and language selection; the
-full visual pass above was exercised with the English data. The software plugin
-lift remains a reference analysis (422 functions) but is not linked into the
-host; only the 2,767-function 2.06B executable is linked.
+full Windows visual pass above was exercised with the English data. On Linux,
+the German (`--language de`, LANGID `0x0407`) and Italian (`--language it`,
+LANGID `0x0410`) localized profile screens were also captured. The software
+plugin lift remains a reference analysis (422 functions) but is not linked into
+the host; only the 2,767-function 2.06B executable is linked.
+
+## Linux host
+
+The CMake host target is cross-platform and builds as
+`build/linux-x64/legochess_recomp`; the README lists the dependencies and the
+`tools/build_linux.sh` helper wraps the same configure/build.
+
+Verified under Alpine 3.20 (musl), GCC 13.2.1, CMake 3.29.3, SDL2 2.28.5,
+SDL2_ttf 2.20.2 and Mesa 24.0.9 llvmpipe under Xvfb:
+
+- the four CTest runtime tests pass with
+  `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`;
+- `--headless --opengl` with SDL's dummy video/audio drivers boots the
+  user-supplied 2.06B executable and data and runs the startup ACM path;
+- with Xvfb/GLX, the host creates an OpenGL 4.5 compatibility context, registers
+  the native KLib driver at `0x6EA180`, and captures 1280x960 frames;
+- English, German and Italian localized profile screens render correctly.
+
+The only Linux-specific host fix needed so far was changing the renderer's
+debug screenshot/dump paths from `\` to `/`. Full Linux gameplay and audio
+parity have not yet been exercised; they share the audio/gameplay work described
+below.
 
 ## Native renderer
 
@@ -169,7 +196,8 @@ The initial portable-host validation on Windows x64 produced:
 
 The four tests registered in CTest remain the runtime smoke tests. The other
 failures are host font/fixture issues, not failures of the based memory model or
-the shim ABI.
+the shim ABI. The four CTest runtime tests also pass on Linux x86-64 (Alpine
+3.20, musl, GCC 13.2.1).
 
 ## Next host steps
 
@@ -182,7 +210,9 @@ the shim ABI.
 3. **Gameplay and input:** validate chess gameplay, piece movement, save/load
    and full keyboard/mouse behavior; profile creation, menus, camera movement
    and Story game navigation are now exercised.
-4. **Linux host:** port the host driver and renderer target.
+4. **Linux host:** the target builds and renders the localized profile screens;
+   add a reproducible container/CI build and validate full gameplay and audio
+   parity.
 5. **Packaging:** add a launcher that selects the language automatically from the
    extracted manifest and hide the console in release builds, while continuing
    to require user-supplied game data.

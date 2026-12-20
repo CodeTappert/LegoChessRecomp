@@ -6,6 +6,10 @@
 /* Register the native OpenGL renderer's HLE shims and cache their VAs. */
 void renderer_gl_register(void);
 
+/* Select engine-version-specific guest data layout (for example the base 1.0
+ * texture-format table address) from the lifted executable's entry point. */
+void renderer_gl_set_engine_entry(uint32_t entry);
+
 /* Set SDL's OpenGL attributes and initialise video before the HLE window is
  * created in its OpenGL mode.  Returns 0 on success. */
 int renderer_gl_prepare_screen(void);

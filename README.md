@@ -5,10 +5,11 @@ game LEGO Chess. The goal is a native Windows x64 port with an OpenGL/Vulkan
 renderer (no DirectDraw/Direct3D/Glide wrapper), and a Linux build as the second
 target.
 
-The repository contains no game data. Users must supply their own ISO (and the
-official 2.06B update for the currently supported executable). Base 1.0
-executable support is in progress. Extracted data and generated code live in
-ignored `game/` and `work/` directories.
+The repository contains no game data. Users must supply their own ISO, plus the
+official 2.06B update for the default 2.06B host, or only the base 1.0 disc data
+for the English 1.0 host. German and Italian 1.0 base executables are not lifted
+yet. Extracted data and generated code live in ignored `game/` and `work/`
+directories.
 
 ## Status
 
@@ -25,6 +26,11 @@ ignored `game/` and `work/` directories.
   3D objects, the Story game map and the Story game board. The tested 2.06B boot
   passes the CD check, loads the UI string table and runs in English; setup and
   host language selection support German and Italian data sets.
+- **English 1.0 base host boots and renders natively:** the un-updated English
+  `Lego Chess.exe` has a separate lift and host build. It passes the CD check and
+  renders the profile screen, profile creation and the 3D main-menu room with the
+  native OpenGL driver. German and Italian 1.0 base executables are not lifted
+  yet.
 - **Linux x64 host builds and renders natively:** the same host source builds as
   an x86-64 ELF. On Alpine 3.20 (musl) with SDL2 2.28.5, SDL2_ttf 2.20.2 and
   Mesa 24.0.9 llvmpipe under Xvfb, the four runtime self-tests and the ADPCM
@@ -36,14 +42,15 @@ ignored `game/` and `work/` directories.
   mono/stereo audio and the WAVEFORMATEX coefficient table are handled; the PCM
   output matches Windows ACM byte-for-byte across all 164 game ADPCM files.
 - **Still in progress:** MIDI music and AVI intro playback still have bring-up
-  stubs. Base 1.0 executable support (running without the 2.06B update), full
-  chess gameplay and save/load validation, and a console-less release build
-  remain. Port-side improvements are exposed through launcher/config toggles;
-  the optional click assist is the first.
-- The shared code target for all three languages is the official 2.06B
-  executable. The localized 1.0 executables differ; 2.06B is international and
-  installs the same executable for every language. Language differences live in
-  the game data archives and the localized UI text table.
+  stubs. German and Italian 1.0 base executables, full chess gameplay and
+  save/load validation, and a console-less release build remain. Port-side
+  improvements are exposed through launcher/config toggles; the optional click
+  assist is the first.
+- The default code target for all three languages is the official 2.06B
+  executable; the English 1.0 base uses its own lifted executable and host build.
+  The localized 1.0 executables differ and are not lifted yet. 2.06B is
+  international and installs the same executable for every language. Language
+  differences live in the game data archives and the localized UI text table.
 
 See [docs/X64_HOST.md](docs/X64_HOST.md) for the current bring-up findings.
 
@@ -124,9 +131,11 @@ The extractor:
   `<game-dir>/extracted.json` so the host can select the language automatically.
 
 The command fails closed on an unsupported ISO or update unless
-`--allow-unknown-build` is explicitly passed. The current host build targets the
-2.06B executable; supply `--patch` for a runnable host data directory. The base
-1.0 executable is retained for future localized-engine work.
+`--allow-unknown-build` is explicitly passed. The default host build targets the
+2.06B executable; supply `--patch` for a runnable host data directory. The
+English 1.0 base executable is supported by a separate lift and host; see
+[Base 1.0 host](#base-10-host) below. The German and Italian 1.0 base executables
+are retained for that work.
 
 ## Host runtime build
 
@@ -205,6 +214,46 @@ build/host-x64/legochess_recomp.exe --exe "game/it/Lego Chess.exe" `
 
 For a windowless host smoke test, add `--headless` with `--opengl`; the engine
 driver setup and game logic run without presenting a window.
+
+### Base 1.0 host
+
+The English 1.0 executable has no update overlay and is linked as its own host
+binary. Lift it with the registration seed that the 2.06B lift does not need:
+
+```powershell
+python tools/lift_game.py --exe "work/en/original/base/Lego Chess.exe" `
+  --out work/en/recomp_base --seed 0x00468620
+```
+
+The seed is the small registration function at `0x00468620`; without it the stock
+recovery pass misses a `.data` function pointer and the base starts with an
+unresolved indirect call. Configure a second host against that lift:
+
+```powershell
+cmake -S . -B build/host-x64-base -G Ninja `
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc `
+  "-DCMAKE_PREFIX_PATH=C:\deps\SDL2-2.32.10\x86_64-w64-mingw32;C:\deps\SDL2_ttf-2.24.0\x86_64-w64-mingw32" `
+  "-DLEGOCHESS_RECOMP_DIR=C:/path/to/work/en/recomp_base"
+cmake --build build/host-x64-base --target legochess_recomp
+```
+
+Use a clean game-data directory with the retail `KLIB_*` renderer DLLs removed so
+the host's native OpenGL driver is the one that loads. Select the base host in
+`legochess.ini` with `host_windows` (or `host_linux`), and point `exe`/`data` at
+the base data directory:
+
+```ini
+host_windows=build\host-x64-base\legochess_recomp.exe
+exe=game/en/Lego Chess.exe
+data=game/en
+```
+
+The base engine uses a different KLib texture-format table address
+(`0x006B9B80` versus `0x006F38C0` for 2.06B) and needs a small polygon depth bias
+to keep its 2D profile backdrop behind the 3D feather. The host selects both
+automatically from the lifted entry point. The English base profile screen and
+room are validated on Windows; German/Italian base executables, a Linux base host
+build and the base click-assist patch remain open.
 
 `--language` accepts `en`, `de` or `it`; `--langid` accepts any 16-bit Windows
 LANGID (for example `0x0407`). If neither option is given, the host reads
@@ -308,10 +357,11 @@ must be exposed as toggles here; the click assist is the first.
   frontmost friendly piece in the same file within two ranks. The host default
   is off; the sample `legochess.ini` enables it. Pawn selection and destination
   clicks are unchanged.
-- The current lift uses the official 2.06B international executable. The setup
-  identifies and extracts the base 1.0 English/German/Italian releases, but their
-  localized executables are not yet lifted and selected at runtime, so running
-  without the update is not yet supported.
+- The 2.06B host uses the official 2.06B international executable. The English
+  1.0 base executable can also be lifted and run in a separate host (see
+  [Base 1.0 host](#base-10-host)); the German and Italian 1.0 base executables are
+  not lifted yet. The base lift has no board-selection click-assist patch, so
+  `click_assist` currently affects only 2.06B.
 - Click diagnostics: pass `--clicklog <file>`, set `click_log` in
   `legochess.ini`, or set `LEGOCHESS_CLICKLOG` to write raw mouse-button events,
   the button state seen by the game's `GetKeyState`/`GetAsyncKeyState` calls, raw

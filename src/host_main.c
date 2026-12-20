@@ -355,6 +355,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     fprintf(stderr, "[host] entry 0x%08X\n", recomp_host_entry());
+    if (opengl) renderer_gl_set_engine_entry(recomp_host_entry());
 
     /* The game loads its renderer DLLs at fixed guest bases (0x10000000 for
      * the KLIB plugins). win32hle's first guest thread would otherwise take

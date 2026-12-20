@@ -12,6 +12,11 @@ the engine's OpenGL plugin probe succeeds and every render driver slot is served
 by the native OpenGL backend. No retail DirectDraw/Direct3D/Glide/software
 renderer plugin is installed or loaded in the supported setup.
 
+The English 1.0 base executable also boots and renders in a separate host build
+(entry `0x004678C0`, 2,523 lifted functions); see
+[English 1.0 base host](#english-10-base-host). The German and Italian 1.0 base
+executables are not lifted yet.
+
 The same host source also builds as an x86-64 Linux ELF and runs under Linux;
 see [Linux host](#linux-host) below.
 
@@ -36,7 +41,31 @@ full Windows visual pass above was exercised with the English data. On Linux,
 the German (`--language de`, LANGID `0x0407`) and Italian (`--language it`,
 LANGID `0x0410`) localized profile screens were also captured. The software
 plugin lift remains a reference analysis (422 functions) but is not linked into
-the host; only the 2,767-function 2.06B executable is linked.
+the host. The default host links the 2,767-function 2.06B executable; the English
+base host links the 2,523-function 1.0 executable.
+
+## English 1.0 base host
+
+The localized executable extracted from the 1.0 disc's `main.z` is lifted and
+linked as its own host. The English release has an entry of `0x004678C0`, an
+image span of `0x2F7000` and an image end of `0x6F7000`. Its KLib texture-format
+table is at `0x006B9B80` (count word, followed by the 0x38-byte descriptors); the
+2.06B table is at `0x006F38C0`. The host selects the table from the lifted entry
+point before the engine starts.
+
+The lift needs the manual seed `0x00468620`. Stock recovery misses a `.data`
+function pointer to this small registration function, and boot stops at
+`ICALL: unresolved VA 0x00468620`. With the seed, the English module contains
+2,523 functions and 194 recovered seeds. The base module has no board-selection
+click-assist patch; `click_assist` currently affects only 2.06B.
+
+The base profile screen exposed a depth-order difference. Its texture-256 2D
+backdrop polygons are interleaved with the 3D feather triangles and share their
+1/w depth range. The 1.0 host applies a `+0.001` polygon depth bias (the 2.06B
+host keeps zero), which keeps the backdrop pass behind the feather and restores
+the original profile screen. The English base profile screen, profile creation
+and 3D main-menu room were validated. German/Italian base executables and a
+Linux base host build remain outstanding.
 
 ## Linux host
 
@@ -79,7 +108,12 @@ remaining MIDI/AVI audio work have not yet been exercised.
   texture bind, per-vertex or constant colour, and alpha-blend state.
 - The renderer uses a 16-bit depth buffer. Depth values are derived from the
   engine's `1/w` vertex values using the software driver's transform
-  `(0.75 - 0.5/W) / 0.75`, with a corrected orthographic Z sign.
+  `(0.75 - 0.5/W) / 0.75`, with a corrected orthographic Z sign. The English 1.0
+  engine adds a `+0.001` polygon depth bias so its 2D profile backdrop stays
+  behind the 3D feather; 2.06B uses zero.
+- The texture-format table address is engine-specific: `0x006B9B80` for English
+  1.0 and `0x006F38C0` for 2.06B. `renderer_gl_set_engine_entry` selects it from
+  the lifted entry point.
 - Strip/fan slots 0x78 and 0x7C and the chromakey state bit are not yet
   implemented. The tested room and story screens use the polygon and
   single-triangle paths.
@@ -250,9 +284,10 @@ font/fixture issues, not failures of the based memory model or the shim ABI.
    retired.
 2. **Audio:** implement MIDI music output and AVI intro playback. MS ADPCM
    sound decoding is complete.
-3. **Executable/update support:** lift and select the base 1.0 English/German/
-   Italian executables as well as the 2.06B international update, including
-   localized and mixed data/executable combinations.
+3. **Executable/update support:** lift and select the German/Italian 1.0 base
+   executables and validate localized/mixed data/executable combinations. The
+   English 1.0 base and 2.06B international update are supported in separate
+   hosts.
 4. **Gameplay and input:** validate chess gameplay, piece movement, save/load
    and full keyboard/mouse behavior; profile creation, menus, camera movement
    and Story game navigation are now exercised. The click assist is an optional

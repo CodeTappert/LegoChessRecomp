@@ -3,15 +3,28 @@
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-host="$here/build/linux-x64/legochess_recomp"
 config="${LEGOCHESS_CONFIG:-$here/legochess.ini}"
+if [ ! -f "$config" ]; then
+    echo "LEGO Chess config not found: $config" >&2
+    exit 1
+fi
+
+host_sel=$(sed -n 's/^[[:space:]]*host_linux[[:space:]]*=[[:space:]]*//p' "$config" | tail -n 1)
+host_sel=$(printf '%s' "$host_sel" | tr -d '\r')
+case $host_sel in
+    \"*\") host_sel=${host_sel#\"}; host_sel=${host_sel%\"} ;;
+    \'*\') host_sel=${host_sel#\'}; host_sel=${host_sel%\'} ;;
+esac
+host="$here/build/linux-x64/legochess_recomp"
+if [ -n "$host_sel" ]; then
+    case $host_sel in
+        /*) host=$host_sel ;;
+        *) host="$here/$host_sel" ;;
+    esac
+fi
 
 if [ ! -x "$host" ]; then
     echo "LEGO Chess host not built: $host" >&2
-    exit 1
-fi
-if [ ! -f "$config" ]; then
-    echo "LEGO Chess config not found: $config" >&2
     exit 1
 fi
 

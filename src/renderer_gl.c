@@ -56,6 +56,14 @@
 static uint32_t g_slot_va[DRIVER_SLOT_COUNT];
 static uint32_t g_original_slot[DRIVER_SLOT_COUNT];
 static uint32_t g_slot_calls[DRIVER_SLOT_COUNT];
+/* Per-engine address of the KLib texture format table (count word followed by
+ * 0x38-byte descriptors).  The 2.06B update and the base 1.0 engine place this
+ * BSS table at different addresses. */
+static uint32_t g_texture_format_count_va = 0x6F38C0u;
+/* 1.0 draws its 2D profile backdrop as polygon primitives in the same depth
+ * range as the 3D feather triangles.  A small positive bias keeps that
+ * background pass behind the triangles, matching the original profile screen. */
+static float g_polygon_depth_bias;
 static uint32_t g_current_texture_id;
 static uint32_t g_current_state_id;
 static SDL_Window *g_window;
@@ -368,11 +376,25 @@ static void register_texture_formats(void) {
          0x00000004u, 0x00000004u, 0x0000000Fu, 0x00000000u},
     };
 
-    MEM32(0x6F38C0u) = 2;
+    MEM32(g_texture_format_count_va) = 2;
     for (uint32_t i = 0; i < 2; ++i) {
         for (int j = 0; j < 14; ++j) {
-            MEM32(0x6F38C4u + i * 0x38u + (uint32_t)j * 4u) = formats[i][j];
+            MEM32(g_texture_format_count_va + 4u + i * 0x38u + (uint32_t)j * 4u) = formats[i][j];
         }
+    }
+}
+
+void renderer_gl_set_engine_entry(uint32_t entry) {
+    g_texture_format_count_va = 0x006F38C0u;
+    g_polygon_depth_bias = 0.0f;
+    switch (entry) {
+    case 0x004678C0u: /* English 1.0 base */
+        g_texture_format_count_va = 0x006B9B80u;
+        g_polygon_depth_bias = 0.001f;
+        break;
+    case 0x004712D4u: /* 2.06B international update */
+    default:
+        break;
     }
 }
 
@@ -668,6 +690,8 @@ static void gl_draw_polygon(uint32_t offset, uint32_t poly) {
             /* Mirror the software plugin's linear 1/w depth mapping. */
             float depth01 = (0.75f - 0.5f * oow) / 0.75f;
             if (depth01 < 0.0f) depth01 = 0.0f;
+            if (depth01 > 1.0f) depth01 = 1.0f;
+            depth01 += g_polygon_depth_bias;
             if (depth01 > 1.0f) depth01 = 1.0f;
             /* glOrtho(-1, 1) flips Z; undo that so a smaller 1/w (closer)
              * maps to a smaller depth-buffer value. */

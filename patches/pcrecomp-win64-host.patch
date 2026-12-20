@@ -1,0 +1,112 @@
+diff --git a/runtime/recomp32/recomp_types.h b/runtime/recomp32/recomp_types.h
+index 82e1a98..0adb55c 100644
+--- a/runtime/recomp32/recomp_types.h
++++ b/runtime/recomp32/recomp_types.h
+@@ -83,6 +83,10 @@ extern RECOMP_HOSTDATA uint16_t g_fpu_cw;
+ #define RECOMP_WEAK __declspec(selectany) __declspec(dllexport)
+ #elif defined(_MSC_VER)
+ #define RECOMP_WEAK __declspec(selectany)
++#elif defined(_WIN32)
++/* MinGW/PE does not merge GCC weak definitions across COMDAT groups
++ * correctly here; selectany gives link-once semantics like MSVC. */
++#define RECOMP_WEAK __attribute__((selectany))
+ #else
+ #define RECOMP_WEAK __attribute__((weak))
+ #endif
+@@ -1092,6 +1096,8 @@ static inline uint32_t sse_cmp_pred(double a, double b, int p) {
+  * project runtime has to grow a definition for it. */
+ #if defined(_MSC_VER)
+ #define RECOMP_SHARED_DATA __declspec(selectany)
++#elif defined(_WIN32)
++#define RECOMP_SHARED_DATA __attribute__((selectany))
+ #else
+ #define RECOMP_SHARED_DATA __attribute__((weak))
+ #endif
+diff --git a/runtime/win32hle/module.c b/runtime/win32hle/module.c
+index b4bd7b8..d4235f3 100644
+--- a/runtime/win32hle/module.c
++++ b/runtime/win32hle/module.c
+@@ -141,7 +141,9 @@ static void k_LoadLibraryA(void) {
+         found = hle_host_path(g, host, sizeof host);
+     }
+     pe_image img;
+-    if (!found || recomp_pe_map_any(host, &img) != 0) {
++    /* Lifted modules must stay at the image base their generated code was
++     * built for. Fall back to relocation only for data-only DLLs. */
++    if (!found || (recomp_pe_map(host, &img) != 0 && recomp_pe_map_any(host, &img) != 0)) {
+         fprintf(stderr, "[module] LoadLibraryA(\"%s\"): not found\n", name);
+         hle_set_last_error(ERROR_MOD_NOT_FOUND);
+         RET(0, 1);
+@@ -149,11 +151,54 @@ static void k_LoadLibraryA(void) {
+     char g[600];
+     hle_guest_path(host, g, sizeof g);
+     hle_module_add(g, img.base, img.resource_rva, img.resource_size, 0);
+-    fprintf(stderr, "[module] LoadLibraryA(\"%s\") -> 0x%08X (its code is not run)\n", name, img.base);
++    int unresolved = recomp_pe_bind(&img, hle_resolve_or_stub);
++    fprintf(stderr, "[module] LoadLibraryA(\"%s\") -> 0x%08X (lifted; %d imports unbound)\n",
++            name, img.base, unresolved);
++    if (recomp_lookup(img.entry)) {
++        uint32_t args[3] = { img.base, 1u, 0u };
++        uint32_t attach = hle_call_guest(img.entry, 3, args);
++        fprintf(stderr, "[module] DllMain(\"%s\", PROCESS_ATTACH) -> %u\n", name, attach);
++        if (!attach) {
++            hle_set_last_error(ERROR_MOD_NOT_FOUND);
++            RET(0, 1);
++        }
++    } else {
++        fprintf(stderr, "[module] entry 0x%08X has no lifted body; not run\n", img.entry);
++    }
+     RET(img.base, 1);
+ }
+ static void k_FreeLibrary(void) { int i = find_mod(A32(0)); if (i >= 0 && g_mod[i].refs > 1) g_mod[i].refs--; RET(1, 1); }
+ 
++static uint32_t native_export(uint32_t base, const char *name) {
++    const unsigned char *p = (const unsigned char *)hle_ptr(base);
++    if (!p || p[0] != 'M' || p[1] != 'Z') return 0;
++    int32_t lfanew = *(const int32_t *)(p + 0x3c);
++    if (lfanew <= 0 || lfanew > 0x100000) return 0;
++    const unsigned char *nt = p + lfanew;
++    if (nt[0] != 'P' || nt[1] != 'E' || nt[2] || nt[3]) return 0;
++    const unsigned char *opt = nt + 0x18;
++    if (*(const uint16_t *)opt != 0x10b) return 0;
++    uint32_t exp_rva = *(const uint32_t *)(opt + 0x60);
++    if (!exp_rva) return 0;
++    const unsigned char *exp = (const unsigned char *)hle_ptr(base + exp_rva);
++    if (!exp) return 0;
++    uint32_t nfuncs = *(const uint32_t *)(exp + 0x14);
++    uint32_t nnames = *(const uint32_t *)(exp + 0x18);
++    const uint32_t *funcs = (const uint32_t *)hle_ptr(base + *(const uint32_t *)(exp + 0x1c));
++    const uint32_t *names = (const uint32_t *)hle_ptr(base + *(const uint32_t *)(exp + 0x20));
++    const uint16_t *ords = (const uint16_t *)hle_ptr(base + *(const uint32_t *)(exp + 0x24));
++    if (!funcs || !names || !ords) return 0;
++    for (uint32_t k = 0; k < nnames; k++) {
++        const char *s = (const char *)hle_ptr(base + names[k]);
++        if (s && !strcmp(s, name)) {
++            uint16_t o = ords[k];
++            if (o >= nfuncs) return 0;
++            return base + funcs[o];
++        }
++    }
++    return 0;
++}
++
+ static void k_GetProcAddress(void) {                     /* (hModule, name or ordinal) */
+     int i = find_mod(A32(0));
+     uint32_t n = A32(1), va = 0;
+@@ -165,11 +210,16 @@ static void k_GetProcAddress(void) {                     /* (hModule, name or or
+         } else {
+             va = hle_resolve((const char *)hle_ptr(n));
+         }
++    } else if (i >= 0 && n >= 0x10000u) {
++        va = native_export(g_mod[i].base, (const char *)hle_ptr(n));
+     }
+     if (!va) {
+         fprintf(stderr, "[module] GetProcAddress(%s, %s%s): not answered\n", i >= 0 ? g_mod[i].base_name : "?",
+                 n < 0x10000u ? "#" : "", n < 0x10000u ? "" : (const char *)hle_ptr(n));
+         hle_set_last_error(ERROR_PROC_NOT_FOUND);
++    } else {
++        fprintf(stderr, "[module] GetProcAddress(0x%08X, %s%s) -> 0x%08X\n", A32(0),
++                n < 0x10000u ? "#" : "", n < 0x10000u ? "" : (const char *)hle_ptr(n), va);
+     }
+     RET(va, 2);
+ }

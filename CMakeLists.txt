@@ -14,11 +14,32 @@ if(WIN32 AND NOT MINGW)
         "The pcrecomp win32hle compatibility headers rely on GCC/MinGW features.")
 endif()
 
+if(WIN32)
+    # Keep each weak/selectany global in its own COMDAT-capable section.
+    add_compile_options(-fdata-sections)
+endif()
+
 set(PCRECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pcrecomp")
 set(PCRECOMP_HLE_DIR "${PCRECOMP_ROOT}/runtime/win32hle")
 if(NOT EXISTS "${PCRECOMP_HLE_DIR}/win32hle.h")
     message(FATAL_ERROR
         "pcrecomp submodule is missing. Run: git submodule update --init --recursive")
+endif()
+
+# pcrecomp is pinned at a revision that predates the host changes needed for
+# lifted renderer DLLs and MinGW selectany data. Keep those changes as a
+# reviewable patch instead of committing an unreachable submodule commit.
+file(READ "${PCRECOMP_HLE_DIR}/module.c" _pcrecomp_module_source)
+file(READ "${PCRECOMP_ROOT}/runtime/recomp32/recomp_types.h"
+    _pcrecomp_types_source)
+string(FIND "${_pcrecomp_module_source}" "native_export" _pcrecomp_native_export)
+string(FIND "${_pcrecomp_types_source}" "__attribute__((selectany))"
+    _pcrecomp_selectany)
+if(_pcrecomp_native_export EQUAL -1 OR _pcrecomp_selectany EQUAL -1)
+    message(FATAL_ERROR
+        "pcrecomp is missing the LEGO Chess host patches. Apply them from the "
+        "repository root with:\n"
+        "  git -C third_party/pcrecomp apply ../../patches/pcrecomp-win64-host.patch")
 endif()
 
 # We provide our own main() and use SDL with SDL_MAIN_HANDLED. SDL2's CMake
@@ -126,29 +147,55 @@ endif()
 # executable and is not part of this repository.
 set(LEGOCHESS_RECOMP_DIR "" CACHE PATH
     "Directory containing generated recomp_*.c (for example work/en/recomp)")
+set(LEGOCHESS_EXTRA_RECOMP_DIRS "" CACHE STRING
+    "Additional generated pcrecomp module dirs (renderer/helper DLLs)")
 
 if(LEGOCHESS_RECOMP_DIR)
-    file(GLOB LEGOCHESS_RECOMP_SOURCES CONFIGURE_DEPENDS
-        "${LEGOCHESS_RECOMP_DIR}/recomp_*.c")
-    if(NOT LEGOCHESS_RECOMP_SOURCES)
-        message(FATAL_ERROR
-            "LEGOCHESS_RECOMP_DIR is set but contains no recomp_*.c: "
-            "${LEGOCHESS_RECOMP_DIR}")
+    set(LEGOCHESS_RECOMP_DIRS "${LEGOCHESS_RECOMP_DIR}")
+    if(LEGOCHESS_EXTRA_RECOMP_DIRS)
+        list(APPEND LEGOCHESS_RECOMP_DIRS ${LEGOCHESS_EXTRA_RECOMP_DIRS})
     endif()
+
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
+    # One executable needs one dispatch table. Merge the generated per-module
+    # tables into a source file in the build directory.
+    set(LEGOCHESS_COMBINED_DISPATCH "${CMAKE_CURRENT_BINARY_DIR}/recomp_combined_dispatch.c")
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/merge_dispatch.py"
+                --out "${LEGOCHESS_COMBINED_DISPATCH}" ${LEGOCHESS_RECOMP_DIRS}
+        RESULT_VARIABLE LEGOCHESS_MERGE_RESULT
+        OUTPUT_QUIET
+    )
+    if(NOT LEGOCHESS_MERGE_RESULT EQUAL 0)
+        message(FATAL_ERROR "merging generated dispatch tables failed")
+    endif()
+
+    set(LEGOCHESS_RECOMP_SOURCES "")
+    foreach(module_dir IN LISTS LEGOCHESS_RECOMP_DIRS)
+        file(GLOB module_sources CONFIGURE_DEPENDS "${module_dir}/recomp_*.c")
+        list(FILTER module_sources EXCLUDE REGEX "recomp_dispatch\\.c$")
+        if(NOT module_sources)
+            message(FATAL_ERROR
+                "generated module dir has no recomp_*.c: ${module_dir}")
+        endif()
+        # Generated functions call each other without per-TU prototypes, so
+        # force in that module's declaration header. Keep generated code
+        # unoptimised for fast bring-up iterations; the runtime stays optimised.
+        set_source_files_properties(${module_sources} PROPERTIES
+            COMPILE_OPTIONS "-include;${module_dir}/recomp_funcs.h;-O0"
+        )
+        list(APPEND LEGOCHESS_RECOMP_SOURCES ${module_sources})
+    endforeach()
 
     add_executable(legochess_recomp
         src/host_main.c
+        src/hle_extra.c
         ${LEGOCHESS_RECOMP_SOURCES}
+        "${LEGOCHESS_COMBINED_DISPATCH}"
     )
-    target_include_directories(legochess_recomp PRIVATE "${LEGOCHESS_RECOMP_DIR}")
+    target_include_directories(legochess_recomp PRIVATE ${LEGOCHESS_RECOMP_DIRS})
     target_link_libraries(legochess_recomp PRIVATE pcrecomp_hle)
-
-    # Generated functions call each other without per-TU prototypes, so force
-    # in the generated declaration header. Keep generated code unoptimised for
-    # fast bring-up iterations; the runtime stays optimised.
-    set_source_files_properties(${LEGOCHESS_RECOMP_SOURCES} PROPERTIES
-        COMPILE_OPTIONS "-include;${LEGOCHESS_RECOMP_DIR}/recomp_funcs.h;-O0"
-    )
 
     if(WIN32)
         add_custom_command(TARGET legochess_recomp POST_BUILD

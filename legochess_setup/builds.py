@@ -11,6 +11,18 @@ from dataclasses import dataclass
 from typing import Mapping
 
 GAME_CORE_FILES = ("main.z", "pirates.res", "western.res", "tutorial.res")
+# The InstallShield setup library is itself a compressed archive.  It carries
+# the UI string table that the game loads as text.txt; alternate installers
+# sometimes omit that loose file, so setup must source it from the ISO itself.
+SETUP_LIB_NAME = "_SETUP.LIB"
+SETUP_TEXT_ENTRY = "Text.txt"
+RUNTIME_TEXT_NAME = "text.txt"
+# The port must not use the DirectX or Glide renderers.  Their DLLs are left
+# out of the runtime directory even though the retail install contains them.
+UNUSED_RENDERER_PLUGIN_NAMES = frozenset({
+    "klib_directx_plugin.dll",
+    "klib_glide_plugin.dll",
+})
 BASE_EXE_NAME = "Lego Chess.exe"
 BASE_PLUGIN_NAMES = (
     "KLIB_DirectX_PlugIn.dll",
@@ -24,6 +36,12 @@ UPDATE_PLUGIN_NAMES = (
     "KLIB_Glide_Plugin.dll",
     "KLIB_Software_Plugin.dll",
 )
+# Intermediate renderer bring-up.  The DirectX/Glide plugins stay in work/ for
+# reference but are never installed into the runtime game directory because the
+# port must not use those wrappers.  A native OpenGL plugin will replace this
+# software-renderer reference backend later.
+RUNTIME_UPDATE_PLUGIN_NAMES = ("KLIB_Software_Plugin.dll",)
+RUNTIME_BASE_PLUGIN_NAMES = ("KLIB_Software_PlugIn.dll",)
 UPDATE_RUNTIME_FILES = (
     "puzzles2.cdf",
     "reg1.bmp",

@@ -12,11 +12,17 @@ from .builds import (
     BASE_EXE_NAME,
     BASE_PLUGIN_NAMES,
     GAME_CORE_FILES,
+    RUNTIME_BASE_PLUGIN_NAMES,
+    RUNTIME_TEXT_NAME,
+    RUNTIME_UPDATE_PLUGIN_NAMES,
+    SETUP_LIB_NAME,
+    SETUP_TEXT_ENTRY,
     UPDATE_2_06B,
     UPDATE_EXE_NAME,
     UPDATE_GAME_FILES,
     UPDATE_PLUGIN_NAMES,
     UPDATE_RUNTIME_FILES,
+    UNUSED_RENDERER_PLUGIN_NAMES,
     identify_game_build,
     identify_update,
 )
@@ -57,6 +63,69 @@ def _write_bytes(path: Path, data: bytes) -> None:
     path.write_bytes(data)
 
 
+def _remove_case_insensitive(directory: Path, name: str) -> None:
+    """Remove an existing runtime module whose name differs only in case.
+
+    The retail 1.0 plugins use ``PlugIn`` in their names while the 2.06B update
+    uses ``Plugin``. Windows treats those as the same file, but a case-sensitive
+    filesystem does not.  Overlaying the update must therefore remove the old
+    spelling explicitly.
+    """
+    folded = name.casefold()
+    if not directory.is_dir():
+        return
+    for candidate in directory.iterdir():
+        if candidate.name.casefold() != folded:
+            continue
+        if candidate.is_dir():
+            raise SetupError(
+                f"cannot install runtime module {name}: a directory with the same name exists"
+            )
+        candidate.unlink()
+
+
+def _extract_setup_text(archive: MainZArchive) -> bytes:
+    """Return the game's UI string table from an InstallShield setup library."""
+    if not archive.has(SETUP_TEXT_ENTRY):
+        raise SetupError(
+            f"{archive.source} does not contain the required {SETUP_TEXT_ENTRY} entry"
+        )
+    text = archive.extract_path(SETUP_TEXT_ENTRY)
+    if not text:
+        raise SetupError(f"{archive.source}: {SETUP_TEXT_ENTRY} is empty")
+    return text
+
+
+def _extract_setup_text_from_tree(tree: IsoTree, game_dir: Path) -> str:
+    if not tree.has(SETUP_LIB_NAME):
+        raise SetupError(
+            f"required installer library is missing from the ISO: {SETUP_LIB_NAME}"
+        )
+    try:
+        library = MainZArchive(
+            tree.read(tree.find(SETUP_LIB_NAME)), source=SETUP_LIB_NAME
+        )
+    except MainZError as exc:
+        raise SetupError(
+            f"cannot read the game's UI text from {SETUP_LIB_NAME}: {exc}"
+        ) from exc
+    text = _extract_setup_text(library)
+    _write_bytes(game_dir / RUNTIME_TEXT_NAME, text)
+    return hashlib.sha256(text).hexdigest()
+
+
+def _extract_mainz_assets(archive: MainZArchive, game_dir: Path) -> list[str]:
+    """Install every loose asset from main.z into the runtime game directory."""
+    extracted: list[str] = []
+    for entry in archive.entries:
+        if entry.name.casefold() in UNUSED_RENDERER_PLUGIN_NAMES:
+            continue
+        destination = _safe_join(game_dir, entry.path)
+        _write_bytes(destination, archive.extract(entry))
+        extracted.append(entry.path)
+    return extracted
+
+
 def _remove_managed_update_files(game_dir: Path) -> None:
     for name in UPDATE_RUNTIME_FILES:
         path = game_dir / name
@@ -64,7 +133,9 @@ def _remove_managed_update_files(game_dir: Path) -> None:
             path.unlink()
 
 
-def _extract_iso_game_data(iso_path: Path, game_dir: Path) -> tuple[list[str], dict[str, str]]:
+def _extract_iso_game_data(
+    iso_path: Path, game_dir: Path
+) -> tuple[list[str], dict[str, str], str]:
     runtime_files: list[str] = []
     core_hashes: dict[str, str] = {}
     with IsoTree.open(iso_path) as tree:
@@ -84,7 +155,10 @@ def _extract_iso_game_data(iso_path: Path, game_dir: Path) -> tuple[list[str], d
             destination = _safe_join(game_dir, item.path)
             tree.extract(item, destination)
             runtime_files.append(item.path.replace("\\", "/"))
-    return runtime_files, core_hashes
+
+        text_sha256 = _extract_setup_text_from_tree(tree, game_dir)
+        runtime_files.append(RUNTIME_TEXT_NAME)
+    return runtime_files, core_hashes, text_sha256
 
 
 def _extract_base_modules(
@@ -183,6 +257,14 @@ def _extract_update(
     for name in UPDATE_RUNTIME_FILES:
         _write_bytes(_safe_join(game_dir, name), payload[name.casefold()].data)
 
+    # Patch the runtime code image and the supported reference renderer.  The
+    # DirectX/Glide DLLs are deliberately not installed (see
+    # RUNTIME_UPDATE_PLUGIN_NAMES); their original files remain under work/ for
+    # future reference.
+    for name in (UPDATE_EXE_NAME, *RUNTIME_UPDATE_PLUGIN_NAMES):
+        _remove_case_insensitive(game_dir, name)
+        _write_bytes(game_dir / name, payload[name.casefold()].data)
+
     # Code inputs for the later recompilation stage.  These are user-supplied
     # binaries and are kept under work/, never under the published source tree.
     modules_dir = work_dir / "original" / "2.06b"
@@ -253,8 +335,10 @@ def main(argv: list[str] | None = None) -> int:
         _remove_managed_update_files(game_dir)
 
         print(f"[setup] opening {iso_path}")
-        runtime_files, core_hashes = _extract_iso_game_data(iso_path, game_dir)
-        print(f"[setup] extracted {len(runtime_files)} runtime files")
+        runtime_files, core_hashes, text_sha256 = _extract_iso_game_data(
+            iso_path, game_dir
+        )
+        print(f"[setup] extracted {len(runtime_files)} ISO runtime files")
 
         game_build = identify_game_build(core_hashes)
         if game_build is None:
@@ -294,6 +378,9 @@ def main(argv: list[str] | None = None) -> int:
             build_hashes=base_expected,
         )
         print(f"[setup] extracted {len(base_modules)} base modules to {base_dir}")
+
+        runtime_assets = _extract_mainz_assets(archive, game_dir)
+        print(f"[setup] installed {len(runtime_assets)} main.z assets in {game_dir}")
 
         update_info: dict[str, object] | None = None
         selected: dict[str, object]
@@ -336,9 +423,14 @@ def main(argv: list[str] | None = None) -> int:
                 ],
             }
 
+        if args.patch is not None:
+            runtime_modules = [UPDATE_EXE_NAME, *RUNTIME_UPDATE_PLUGIN_NAMES]
+        else:
+            runtime_modules = [BASE_EXE_NAME, *RUNTIME_BASE_PLUGIN_NAMES]
+
         manifest = {
             "tool": "legochess_setup",
-            "schema": 1,
+            "schema": 2,
             "iso": {"file": iso_path.name, "files": core_hashes},
             "game_build": {
                 "code": game_code,
@@ -347,6 +439,13 @@ def main(argv: list[str] | None = None) -> int:
                 "label": game_label,
                 "runtime_files": sorted(set(runtime_files)),
             },
+            "main_z": {
+                "archive_entries": len(archive),
+                "runtime_assets": len(runtime_assets),
+                "skipped_unused_plugins": len(archive) - len(runtime_assets),
+            },
+            "setup_text": {"path": RUNTIME_TEXT_NAME, "sha256": text_sha256},
+            "runtime_modules": runtime_modules,
             "base_modules": base_modules,
             "update": update_info,
             "selected_baseline": selected,

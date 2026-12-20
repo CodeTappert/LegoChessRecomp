@@ -6,7 +6,9 @@
  * supplies the Windows API surface and the based 4 GB guest address space.
  */
 
+#include <ctype.h>
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,11 +22,47 @@
 #endif
 
 #include "host.h"
+#include "pe_loader.h"
 #include "win32hle.h"
+
+extern const win32hle_shim win32hle_extra[];
+void hle_extra_set_system_language(uint16_t langid);
+
+#define MAX_PRELOADS 8
+
+static int language_langid(const char *name, uint16_t *out) {
+    /* Accept the primary subtag of common Windows locale names as well as the
+     * English language names used by the setup manifest. */
+    char tag[16];
+    size_t n = 0;
+    while (name[n] && name[n] != '-' && name[n] != '_' &&
+           n + 1 < sizeof tag) {
+        tag[n] = (char)tolower((unsigned char)name[n]);
+        ++n;
+    }
+    tag[n] = '\0';
+    if (!strcmp(tag, "en") || !strcmp(tag, "eng") || !strcmp(tag, "english")) {
+        *out = 0x0409u;
+        return 0;
+    }
+    if (!strcmp(tag, "de") || !strcmp(tag, "ger") || !strcmp(tag, "deu") ||
+        !strcmp(tag, "german") || !strcmp(tag, "deutsch")) {
+        *out = 0x0407u;
+        return 0;
+    }
+    if (!strcmp(tag, "it") || !strcmp(tag, "ita") ||
+        !strcmp(tag, "italian") || !strcmp(tag, "italiano")) {
+        *out = 0x0410u;
+        return 0;
+    }
+    return -1;
+}
 
 static void usage(const char *prog) {
     fprintf(stderr,
-            "usage: %s --exe <Lego Chess.exe> --data <game-data-dir> [--headless]\n",
+            "usage: %s --exe <Lego Chess.exe> --data <game-data-dir> [--headless]\n"
+            "       [--preload <lifted-module.dll>]...\n"
+            "       [--language en|de|it | --langid <LANGID>]\n",
             prog);
 }
 
@@ -58,6 +96,11 @@ static int absolute_path(const char *path, char *out, size_t out_size) {
 int main(int argc, char **argv) {
     const char *exe = NULL;
     const char *data = NULL;
+    const char *language = NULL;
+    const char *preloads[MAX_PRELOADS];
+    int npreloads = 0;
+    int have_langid = 0;
+    uint16_t langid = 0x0409u;
     int headless = 0;
 
     for (int i = 1; i < argc; ++i) {
@@ -65,6 +108,24 @@ int main(int argc, char **argv) {
             exe = argv[++i];
         } else if (!strcmp(argv[i], "--data") && i + 1 < argc) {
             data = argv[++i];
+        } else if (!strcmp(argv[i], "--language") && i + 1 < argc) {
+            language = argv[++i];
+        } else if (!strcmp(argv[i], "--langid") && i + 1 < argc) {
+            const char *text = argv[++i];
+            char *end = NULL;
+            unsigned long value = strtoul(text, &end, 0);
+            if (!text[0] || *end || value > 0xFFFFul) {
+                fprintf(stderr, "[host] invalid LANGID: %s\n", text);
+                return 2;
+            }
+            langid = (uint16_t)value;
+            have_langid = 1;
+        } else if (!strcmp(argv[i], "--preload") && i + 1 < argc) {
+            if (npreloads >= MAX_PRELOADS) {
+                fprintf(stderr, "[host] too many --preload modules\n");
+                return 2;
+            }
+            preloads[npreloads++] = argv[++i];
         } else if (!strcmp(argv[i], "--headless")) {
             headless = 1;
         } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
@@ -80,12 +141,32 @@ int main(int argc, char **argv) {
         usage(argv[0]);
         return 2;
     }
+    if (language) {
+        uint16_t parsed_langid = 0;
+        if (language_langid(language, &parsed_langid) != 0) {
+            fprintf(stderr, "[host] unsupported --language value: %s\n", language);
+            return 2;
+        }
+        if (have_langid && langid != parsed_langid) {
+            fprintf(stderr,
+                    "[host] --language %s conflicts with --langid 0x%04X\n",
+                    language, (unsigned)langid);
+            return 2;
+        }
+        langid = parsed_langid;
+    }
 
     char exe_abs[4096];
     char data_abs[4096];
+    char preload_abs[MAX_PRELOADS][4096];
     if (absolute_path(exe, exe_abs, sizeof exe_abs) ||
         absolute_path(data, data_abs, sizeof data_abs)) {
         return 2;
+    }
+    for (int i = 0; i < npreloads; ++i) {
+        if (absolute_path(preloads[i], preload_abs[i], sizeof preload_abs[i])) {
+            return 2;
+        }
     }
 
 #ifdef _WIN32
@@ -106,7 +187,12 @@ int main(int argc, char **argv) {
     snprintf(cmdline, sizeof cmdline, "\"%s\"", exe_abs);
 
     hle_set_drive('C', data_abs);
+    hle_set_drive('D', data_abs);   /* the CD the original expects */
     hle_set_command_line(cmdline);
+    /* Register before the built-in modules so these overrides win. */
+    win32hle_register(win32hle_extra);
+    hle_extra_set_system_language(langid);
+    fprintf(stderr, "[host] system language id: 0x%04X\n", (unsigned)langid);
     recomp_host_init();
 
     fprintf(stderr, "[host] image: %s\n[host] data:  %s\n", exe_abs, data_abs);
@@ -120,6 +206,32 @@ int main(int argc, char **argv) {
         return 2;
     }
     fprintf(stderr, "[host] entry 0x%08X\n", recomp_host_entry());
+
+    /* The game loads its renderer DLLs at fixed guest bases (0x10000000 for
+     * the KLIB plugins). win32hle's first guest thread would otherwise take
+     * that address for its stack, so map lifted modules before the entry
+     * point starts. */
+    for (int i = 0; i < npreloads; ++i) {
+        pe_image img;
+        char guest[600];
+        if (recomp_pe_map(preload_abs[i], &img) != 0) {
+            fprintf(stderr, "[host] cannot map preload module %s\n", preload_abs[i]);
+            return 2;
+        }
+        hle_guest_path(preload_abs[i], guest, sizeof guest);
+        hle_module_add(guest, img.base, img.resource_rva, img.resource_size, 0);
+        int unresolved = recomp_pe_bind(&img, hle_resolve_or_stub);
+        fprintf(stderr, "[host] preloaded %s at 0x%08X, %d imports unbound\n",
+                preload_abs[i], img.base, unresolved);
+        if (recomp_lookup(img.entry)) {
+            uint32_t args[3] = { img.base, 1u, 0u };
+            uint32_t attach = hle_call_guest(img.entry, 3, args);
+            fprintf(stderr, "[host] DllMain(%s, PROCESS_ATTACH) -> %u\n",
+                    preload_abs[i], attach);
+        } else {
+            fprintf(stderr, "[host] preload entry 0x%08X has no lifted body\n", img.entry);
+        }
+    }
 
     uint32_t result = recomp_host_run();
     fprintf(stderr, "[host] entry returned 0x%08X\n", result);

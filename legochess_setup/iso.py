@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import posixpath
 import re
 from dataclasses import dataclass
@@ -91,6 +92,11 @@ class IsoTree:
     def has(self, path: str) -> bool:
         key = path.replace("\\", "/").strip("/").casefold()
         return key in self._by_path
+
+    def read(self, file: IsoFile) -> bytes:
+        buffer = io.BytesIO()
+        self._iso.get_file_from_iso_fp(buffer, joliet_path=file.joliet_path)
+        return buffer.getvalue()
 
     def extract(self, file: IsoFile, destination: Path) -> None:
         destination = Path(destination)

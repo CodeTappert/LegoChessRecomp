@@ -30,12 +30,18 @@ endif()
 # lifted renderer DLLs and MinGW selectany data. Keep those changes as a
 # reviewable patch instead of committing an unreachable submodule commit.
 file(READ "${PCRECOMP_HLE_DIR}/module.c" _pcrecomp_module_source)
+file(READ "${PCRECOMP_HLE_DIR}/win32hle.h" _pcrecomp_hle_header)
 file(READ "${PCRECOMP_ROOT}/runtime/recomp32/recomp_types.h"
     _pcrecomp_types_source)
 string(FIND "${_pcrecomp_module_source}" "native_export" _pcrecomp_native_export)
+string(FIND "${_pcrecomp_module_source}" "hle_module_add_virtual"
+    _pcrecomp_virtual_impl)
+string(FIND "${_pcrecomp_hle_header}" "hle_module_add_virtual"
+    _pcrecomp_virtual_api)
 string(FIND "${_pcrecomp_types_source}" "__attribute__((selectany))"
     _pcrecomp_selectany)
-if(_pcrecomp_native_export EQUAL -1 OR _pcrecomp_selectany EQUAL -1)
+if(_pcrecomp_native_export EQUAL -1 OR _pcrecomp_selectany EQUAL -1 OR
+   _pcrecomp_virtual_impl EQUAL -1 OR _pcrecomp_virtual_api EQUAL -1)
     message(FATAL_ERROR
         "pcrecomp is missing the LEGO Chess host patches. Apply them from the "
         "repository root with:\n"
@@ -48,6 +54,7 @@ set(SDL2_NO_MWINDOWS 1)
 find_package(SDL2 CONFIG REQUIRED)
 find_package(SDL2_ttf CONFIG REQUIRED)
 find_package(Threads REQUIRED)
+find_package(OpenGL REQUIRED)
 
 # win32hle includes both <SDL.h> and <SDL2/SDL.h>, and <SDL_ttf.h> and
 # <SDL2/SDL_ttf.h>. SDL's imported targets expose the SDL2 subdirectory; add
@@ -191,11 +198,12 @@ if(LEGOCHESS_RECOMP_DIR)
     add_executable(legochess_recomp
         src/host_main.c
         src/hle_extra.c
+        src/renderer_gl.c
         ${LEGOCHESS_RECOMP_SOURCES}
         "${LEGOCHESS_COMBINED_DISPATCH}"
     )
     target_include_directories(legochess_recomp PRIVATE ${LEGOCHESS_RECOMP_DIRS})
-    target_link_libraries(legochess_recomp PRIVATE pcrecomp_hle)
+    target_link_libraries(legochess_recomp PRIVATE pcrecomp_hle OpenGL::GL)
 
     if(WIN32)
         add_custom_command(TARGET legochess_recomp POST_BUILD

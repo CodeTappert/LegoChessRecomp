@@ -1,0 +1,880 @@
+/*
+ * Native renderer bridge for the KLib driver interface.
+ *
+ * The 2.06B engine probes for KLIB_OpenGL_PlugIn.dll after it has registered
+ * the software driver.  Our host registers that module as a virtual HLE module;
+ * its KLIB_OpenGL_HookDll export resolves to the shim below.  The shim replaces
+ * the function table of the already-registered software driver with native
+ * OpenGL bridge functions and returns failure, so the engine keeps that driver
+ * registration while every subsequent render call lands in this file.
+ *
+ * This first stage logs the driver calls and returns success-shaped values.
+ * The OpenGL implementation is added incrementally behind the same interface.
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <SDL.h>
+#include <SDL_opengl.h>
+
+#include "renderer_gl.h"
+#include "win32hle.h"
+
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
+
+#ifndef WM_MOUSEMOVE
+#define WM_MOUSEMOVE 0x0200
+#define WM_LBUTTONDOWN 0x0201
+#define WM_LBUTTONUP 0x0202
+#endif
+#ifndef WM_CHAR
+#define WM_CHAR 0x0102
+#endif
+
+#define GL_MAX_RENDER_TEXTURES 1024
+#define GL_SCREEN_WIDTH 640.0f
+#define GL_SCREEN_HEIGHT 480.0f
+
+#define DRIVER_SLOT_COUNT 44
+#define DRIVER_SLOT_STRIDE 0xB4u
+
+#define GL_SLOT_LIST(X)                                                     \
+    X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7)                                \
+    X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15)                          \
+    X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23)                        \
+    X(24) X(25) X(26) X(27) X(28) X(29) X(30) X(31)                        \
+    X(32) X(33) X(34) X(35) X(36) X(37) X(38) X(39)                        \
+    X(40) X(41) X(42) X(43)
+
+static uint32_t g_slot_va[DRIVER_SLOT_COUNT];
+static uint32_t g_original_slot[DRIVER_SLOT_COUNT];
+static uint32_t g_slot_calls[DRIVER_SLOT_COUNT];
+static uint32_t g_current_texture_id;
+static uint32_t g_current_state_id;
+static SDL_Window *g_window;
+static SDL_GLContext g_context;
+static int g_gl_ready;
+static GLuint g_gl_textures[GL_MAX_RENDER_TEXTURES];
+static uint8_t g_gl_texture_has_alpha[GL_MAX_RENDER_TEXTURES];
+static int g_drawable_w, g_drawable_h;
+static uint32_t g_frame_number;
+static GLenum g_depth_func = GL_LEQUAL;
+static int g_registered;
+static int g_active;
+static int g_verbose = -1;
+
+static int verbose(void) {
+    if (g_verbose < 0) {
+        g_verbose = getenv("LEGOCHESS_GL_TRACE") ? 1 : 0;
+    }
+    return g_verbose;
+}
+
+/* Diagnostic dumps used while establishing the KLib data formats. */
+static int g_dump_formats_done;
+static int g_tca_dumps;
+static int g_vertex_dumps[11];
+
+static int dump_enabled(void) {
+    static int value = -1;
+    if (value < 0) value = getenv("LEGOCHESS_GL_DUMP") ? 1 : 0;
+    return value;
+}
+
+static void dump_formats(void) {
+    uint32_t count;
+    if (!dump_enabled() || g_dump_formats_done) return;
+    g_dump_formats_done = 1;
+    count = MEM32(0x6F38C0u);
+    fprintf(stderr, "[gl-dump] format table count=%u\n", (unsigned)count);
+    for (uint32_t i = 0; i < count && i < 16; ++i) {
+        fprintf(stderr, "[gl-dump] fmt[%u]:", (unsigned)i);
+        for (int j = 0; j < 14; ++j) {
+            fprintf(stderr, " %08X", (unsigned)MEM32(0x6F38C4u + i * 0x38u +
+                                                      (uint32_t)j * 4u));
+        }
+        fprintf(stderr, "\n");
+    }
+}
+
+static void dump_tca(uint32_t tca, uint32_t id) {
+    const char *dir;
+    if (!dump_enabled() || g_tca_dumps >= 128 || !tca) return;
+
+    uint16_t width = MEM16(tca + 0);
+    uint16_t height = MEM16(tca + 2);
+    uint16_t format = MEM16(tca + 4);
+    uint32_t stride = MEM32(tca + 0x40);
+    uint32_t data = MEM32(tca + 0x44);
+    uint64_t total = (uint64_t)stride * height;
+
+    fprintf(stderr,
+            "[gl-dump] TCA[%d] id=%u ptr=%08X %ux%u fmt=%u stride=%u "
+            "total=%llu data=%08X\n",
+            g_tca_dumps, (unsigned)id, (unsigned)tca, (unsigned)width,
+            (unsigned)height, (unsigned)format, (unsigned)stride,
+            (unsigned long long)total, (unsigned)data);
+    fprintf(stderr, "[gl-dump]   desc:");
+    for (int i = 0; i < 14; ++i) {
+        fprintf(stderr, " %08X", (unsigned)MEM32(tca + 8u + (uint32_t)i * 4u));
+    }
+    fprintf(stderr, "\n");
+
+    if (data && total && total <= 16u * 1024u * 1024u) {
+        const uint8_t *bytes = (const uint8_t *)hle_ptr(data);
+        uint32_t show = (uint32_t)total < 32 ? (uint32_t)total : 32;
+        fprintf(stderr, "[gl-dump]   bytes:");
+        for (uint32_t i = 0; i < show; ++i) fprintf(stderr, " %02X", bytes[i]);
+        fprintf(stderr, "\n");
+        dir = getenv("LEGOCHESS_GL_DUMP_DIR");
+        if (dir) {
+            char path[512];
+            snprintf(path, sizeof path,
+                     "%s\\tca_%02d_id%u_%ux%u_fmt%u.bin", dir, g_tca_dumps,
+                     (unsigned)id, (unsigned)width, (unsigned)height,
+                     (unsigned)format);
+            FILE *f = fopen(path, "wb");
+            if (f) {
+                fwrite(bytes, 1, (size_t)total, f);
+                fclose(f);
+                fprintf(stderr, "[gl-dump]   wrote %s\n", path);
+            }
+        }
+    }
+    ++g_tca_dumps;
+}
+
+static void dump_vertices(uint32_t offset, uint32_t poly) {
+    int variant;
+    if (!dump_enabled() || !poly || offset < 0x54 || offset > 0x7Cu) return;
+    variant = (int)((offset - 0x54u) / 4u);
+    if (variant < 0 || variant >= 11 || g_vertex_dumps[variant] >= 3) return;
+
+    uint32_t count = MEM32(poly);
+    uint32_t verts = MEM32(poly + 4);
+    fprintf(stderr,
+            "[gl-dump] DRAW slot=%02X variant=%d tex=%u state=0x%02X "
+            "count=%u verts=%08X\n",
+            (unsigned)offset, variant, (unsigned)g_current_texture_id,
+            (unsigned)g_current_state_id, (unsigned)count, (unsigned)verts);
+    if (verts) {
+        uint32_t n = count < 3 ? count : 3;
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t v = verts + i * 0x1Cu;
+            float f[7];
+            for (int j = 0; j < 7; ++j) {
+                uint32_t bits = MEM32(v + (uint32_t)j * 4u);
+                memcpy(&f[j], &bits, sizeof f[j]);
+            }
+            fprintf(stderr,
+                    "[gl-dump]   v%u raw=%08X %08X %08X %08X %08X %08X %08X\n",
+                    (unsigned)i, (unsigned)MEM32(v), (unsigned)MEM32(v + 4),
+                    (unsigned)MEM32(v + 8), (unsigned)MEM32(v + 12),
+                    (unsigned)MEM32(v + 16), (unsigned)MEM32(v + 20),
+                    (unsigned)MEM32(v + 24));
+            fprintf(stderr,
+                    "[gl-dump]      f=%.3f %.3f %.3f %.3f %.3f %.3f %.3f\n",
+                    (double)f[0], (double)f[1], (double)f[2], (double)f[3],
+                    (double)f[4], (double)f[5], (double)f[6]);
+        }
+    }
+    ++g_vertex_dumps[variant];
+}
+
+/* -------------------------------------------------------------------------
+ * OpenGL display and draw path
+ * ------------------------------------------------------------------------ */
+
+int renderer_gl_prepare_screen(void) {
+    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+        fprintf(stderr, "[gl] SDL_INIT_VIDEO failed: %s\n", SDL_GetError());
+        return -1;
+    }
+
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 16);
+    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
+    return 0;
+}
+
+int renderer_gl_init_display(void) {
+    if (g_gl_ready) return 0;
+
+    g_window = hle_screen_sdl_window();
+    if (!g_window) {
+        fprintf(stderr, "[gl] the host screen has no OpenGL window\n");
+        return -1;
+    }
+
+    g_context = SDL_GL_CreateContext(g_window);
+    if (!g_context) {
+        fprintf(stderr, "[gl] OpenGL 2.1 context failed (%s); trying defaults\n",
+                SDL_GetError());
+        SDL_GL_ResetAttributes();
+        g_context = SDL_GL_CreateContext(g_window);
+    }
+    if (!g_context) {
+        fprintf(stderr, "[gl] cannot create an OpenGL context: %s\n",
+                SDL_GetError());
+        return -1;
+    }
+    if (SDL_GL_MakeCurrent(g_window, g_context) != 0) {
+        fprintf(stderr, "[gl] SDL_GL_MakeCurrent failed: %s\n", SDL_GetError());
+        return -1;
+    }
+    SDL_GL_SetSwapInterval(1);
+
+    g_gl_ready = 1;
+    {
+        GLint depth_bits = 0;
+        glGetIntegerv(GL_DEPTH_BITS, &depth_bits);
+        fprintf(stderr, "[gl] depth bits: %d\n", (int)depth_bits);
+    }
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(g_depth_func);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glDisable(GL_ALPHA_TEST);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glShadeModel(GL_SMOOTH);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+
+    fprintf(stderr, "[gl] OpenGL %s | %s\n",
+            glGetString(GL_VERSION) ? (const char *)glGetString(GL_VERSION) : "?",
+            glGetString(GL_RENDERER) ? (const char *)glGetString(GL_RENDERER) : "?");
+    return 0;
+}
+
+static void gl_update_view(void) {
+    int dw = 0, dh = 0;
+    if (!g_gl_ready || !g_window) return;
+    SDL_GL_GetDrawableSize(g_window, &dw, &dh);
+    if (dw <= 0 || dh <= 0) return;
+
+    glViewport(0, 0, dw, dh);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0.0, (double)GL_SCREEN_WIDTH, (double)GL_SCREEN_HEIGHT, 0.0, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+
+    if (dw != g_drawable_w || dh != g_drawable_h) {
+        g_drawable_w = dw;
+        g_drawable_h = dh;
+        hle_screen_gl_picture((int)GL_SCREEN_WIDTH, (int)GL_SCREEN_HEIGHT, 0, 0, dw, dh);
+    }
+}
+
+static float guest_float(uint32_t va);
+
+static int g_framelog_frame = -2;
+static uint32_t g_framelog_count;
+static int g_depth_logged;
+
+static void log_software_depth_constants(void) {
+    if (g_depth_logged || !getenv("LEGOCHESS_GL_DEPTHLOG")) return;
+    g_depth_logged = 1;
+    fprintf(stderr, "[gl-dbg] software depth D310=%.9g D318=%.9g D31C=%.9g\n",
+            (double)guest_float(0x1000D310u), (double)guest_float(0x1000D318u),
+            (double)guest_float(0x1000D31Cu));
+}
+
+static int framelog_target(void) {
+    if (g_framelog_frame == -2) {
+        const char *text = getenv("LEGOCHESS_GL_FRAMELOG_FRAME");
+        g_framelog_frame = text ? atoi(text) : -1;
+    }
+    return g_framelog_frame;
+}
+
+static float guest_float(uint32_t va) {
+    uint32_t bits = MEM32(va);
+    float value;
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+static GLenum depth_func_from_glide(uint32_t value) {
+    switch (value & 0xFFu) {
+    case 0: return GL_NEVER;
+    case 1: return GL_LESS;
+    case 2: return GL_EQUAL;
+    case 3: return GL_LEQUAL;
+    case 4: return GL_GREATER;
+    case 5: return GL_NOTEQUAL;
+    case 6: return GL_GEQUAL;
+    case 7: return GL_ALWAYS;
+    default: return GL_LEQUAL;
+    }
+}
+
+static uint8_t scale_channel(uint32_t value, uint32_t bits) {
+    if (bits == 0) return 0;
+    if (bits >= 8) return (uint8_t)((value >> (bits - 8)) & 0xFFu);
+    uint32_t max = (1u << bits) - 1u;
+    return (uint8_t)((value * 255u + max / 2u) / max);
+}
+
+static void gl_clear_to(float red, float green, float blue) {
+    if (!g_gl_ready) return;
+    gl_update_view();
+    glClearColor(red, green, blue, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(g_depth_func);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_ALPHA_TEST);
+    glEnable(GL_TEXTURE_2D);
+    glColor4ub(255, 255, 255, 255);
+}
+
+static void gl_upload_tca(uint32_t tca, uint32_t id) {
+    uint16_t width, height;
+    uint32_t bpp, alpha_bits, alpha_mask, alpha_shift;
+    uint32_t red_bits, red_mask, red_shift;
+    uint32_t green_bits, green_mask, green_shift;
+    uint32_t blue_bits, blue_mask, blue_shift;
+    uint32_t stride, data;
+    const uint8_t *src;
+    uint8_t *rgba;
+    uint64_t count;
+    static int warned_format;
+
+    if (!g_gl_ready || !tca || id >= GL_MAX_RENDER_TEXTURES) return;
+
+    width = MEM16(tca + 0);
+    height = MEM16(tca + 2);
+    stride = MEM32(tca + 0x40);
+    data = MEM32(tca + 0x44);
+    bpp = MEM32(tca + 8 + 4);
+    alpha_bits = MEM32(tca + 8 + 8);
+    alpha_mask = MEM32(tca + 8 + 12);
+    alpha_shift = MEM32(tca + 8 + 16);
+    red_bits = MEM32(tca + 8 + 20);
+    red_mask = MEM32(tca + 8 + 24);
+    red_shift = MEM32(tca + 8 + 28);
+    green_bits = MEM32(tca + 8 + 32);
+    green_mask = MEM32(tca + 8 + 36);
+    green_shift = MEM32(tca + 8 + 40);
+    blue_bits = MEM32(tca + 8 + 44);
+    blue_mask = MEM32(tca + 8 + 48);
+    blue_shift = MEM32(tca + 8 + 52);
+
+    if (bpp != 16 || !width || !height || width > 4096 || height > 4096) {
+        if (!warned_format++) {
+            fprintf(stderr, "[gl] unsupported texture format: id=%u %ux%u bpp=%u\n",
+                    (unsigned)id, (unsigned)width, (unsigned)height, (unsigned)bpp);
+        }
+        return;
+    }
+    if (stride < (uint32_t)width * 2u || !data) return;
+    count = (uint64_t)stride * height;
+    if (count > 64u * 1024u * 1024u) return;
+
+    src = (const uint8_t *)hle_ptr(data);
+    rgba = (uint8_t *)malloc((size_t)width * height * 4u);
+    if (!rgba) return;
+
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t *row = src + (size_t)y * stride;
+        uint8_t *out = rgba + (size_t)y * width * 4u;
+        for (uint32_t x = 0; x < width; ++x) {
+            uint32_t pixel = (uint32_t)row[x * 2u] | ((uint32_t)row[x * 2u + 1u] << 8);
+            uint32_t a = alpha_bits ? ((pixel & alpha_mask) >> alpha_shift) : 0xFFu;
+            uint32_t r = (pixel & red_mask) >> red_shift;
+            uint32_t g = (pixel & green_mask) >> green_shift;
+            uint32_t b = (pixel & blue_mask) >> blue_shift;
+            out[x * 4u + 0u] = scale_channel(r, red_bits);
+            out[x * 4u + 1u] = scale_channel(g, green_bits);
+            out[x * 4u + 2u] = scale_channel(b, blue_bits);
+            out[x * 4u + 3u] = alpha_bits ? scale_channel(a, alpha_bits) : 0xFFu;
+        }
+    }
+
+    if (!g_gl_textures[id]) glGenTextures(1, &g_gl_textures[id]);
+    if (!g_gl_textures[id]) {
+        free(rgba);
+        return;
+    }
+    glBindTexture(GL_TEXTURE_2D, g_gl_textures[id]);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    g_gl_texture_has_alpha[id] = (alpha_bits != 0) ? 1 : 0;
+    free(rgba);
+
+    if (verbose()) {
+        fprintf(stderr, "[gl] uploaded texture id=%u %ux%u bpp=%u alpha=%u\n",
+                (unsigned)id, (unsigned)width, (unsigned)height,
+                (unsigned)bpp, (unsigned)alpha_bits);
+    }
+}
+
+static void gl_draw_polygon(uint32_t offset, uint32_t poly) {
+    uint32_t count, verts;
+    uint32_t state;
+    int untextured, iterated, blended, wrap;
+    GLuint texture;
+
+    if (!g_gl_ready || !poly || offset < 0x54u || offset > 0x7Cu) return;
+    count = MEM32(poly);
+    verts = MEM32(poly + 4);
+    if (count < 3 || !verts || count > 4096) return;
+
+    state = g_current_state_id;
+    untextured = (state & 0x04u) != 0;
+    iterated = (state & 0x08u) != 0;
+    blended = (state & 0x10u) != 0;
+    wrap = (state & 0x01u) != 0;
+
+    if (framelog_target() >= 0 && (int)g_frame_number == framelog_target()) {
+        if (g_framelog_count == 0) {
+            fprintf(stderr, "[gl-frame] begin frame %u\n", (unsigned)g_frame_number);
+        }
+        if (g_framelog_count < 20000) {
+            fprintf(stderr,
+                    "[gl-frame] draw slot=%02X tex=%u state=%02X count=%u\n",
+                    (unsigned)offset, (unsigned)g_current_texture_id,
+                    (unsigned)state, (unsigned)count);
+        }
+        ++g_framelog_count;
+    }
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(g_depth_func);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_ALPHA_TEST);
+    if (blended) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    } else {
+        glDisable(GL_BLEND);
+    }
+
+    texture = (g_current_texture_id < GL_MAX_RENDER_TEXTURES)
+                  ? g_gl_textures[g_current_texture_id]
+                  : 0;
+    if (!untextured && texture) {
+        glEnable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,
+                        wrap ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,
+                        wrap ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+    } else {
+        glDisable(GL_TEXTURE_2D);
+    }
+
+    glBegin(GL_TRIANGLE_FAN);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t v = verts + i * 0x1Cu;
+        float x = guest_float(v + 0);
+        float y = guest_float(v + 4);
+        float oow = guest_float(v + 8);
+        float s = guest_float(v + 0x10);
+        float t = guest_float(v + 0x14);
+        uint32_t color = MEM32(v + 0x18);
+        uint8_t cr = (uint8_t)(color & 0xFFu);
+        uint8_t cg = (uint8_t)((color >> 8) & 0xFFu);
+        uint8_t cb = (uint8_t)((color >> 16) & 0xFFu);
+        uint8_t ca = (uint8_t)((color >> 24) & 0xFFu);
+        float w;
+
+        if (!iterated) {
+            cr = cg = cb = ca = 255;
+        }
+        glColor4ub(cr, cg, cb, ca);
+        if (!untextured && texture) glTexCoord2f(s, t);
+
+        if (!(oow > 1.0e-6f) || oow > 1.0e6f) oow = 1.0f;
+        w = 1.0f / oow;
+        {
+            /* Mirror the software plugin's linear 1/w depth mapping. */
+            float depth01 = (0.75f - 0.5f * oow) / 0.75f;
+            if (depth01 < 0.0f) depth01 = 0.0f;
+            if (depth01 > 1.0f) depth01 = 1.0f;
+            /* glOrtho(-1, 1) flips Z; undo that so a smaller 1/w (closer)
+             * maps to a smaller depth-buffer value. */
+            glVertex4f(x * w, y * w, -(depth01 * 2.0f - 1.0f) * w, w);
+        }
+    }
+    glEnd();
+}
+
+static int capture_requested_path(char *path, size_t n) {
+    const char *list = getenv("LEGOCHESS_GL_SHOT_FRAMES");
+
+    if (list) {
+        const char *p = list;
+        while (*p) {
+            while (*p == ',' || *p == ' ' || *p == '\t') ++p;
+            if (!*p) break;
+            {
+                char *end = NULL;
+                unsigned long value = strtoul(p, &end, 0);
+                if (!end || end == p) break;
+                if (value == g_frame_number) {
+                    const char *dir = getenv("LEGOCHESS_GL_SHOT_DIR");
+                    if (dir) {
+                        snprintf(path, n, "%s\\frame_%05u.bmp", dir,
+                                 (unsigned)g_frame_number);
+                    } else {
+                        const char *prefix = getenv("LEGOCHESS_GL_SHOT");
+                        snprintf(path, n, "%s_%05u.bmp",
+                                 prefix ? prefix : "shot",
+                                 (unsigned)g_frame_number);
+                    }
+                    return 1;
+                }
+                p = end;
+            }
+        }
+        return 0;
+    }
+
+    {
+        const char *single = getenv("LEGOCHESS_GL_SHOT");
+        const char *frame_text = getenv("LEGOCHESS_GL_SHOT_FRAME");
+        unsigned long target = frame_text ? strtoul(frame_text, NULL, 0) : 120ul;
+        if (!single || g_frame_number != (uint32_t)target) return 0;
+        snprintf(path, n, "%s", single);
+        return 1;
+    }
+}
+
+static void gl_capture_frame(void) {
+    char path[512];
+    int dw = g_drawable_w, dh = g_drawable_h;
+    uint8_t *pixels;
+    SDL_Surface *surface;
+
+    if (!capture_requested_path(path, sizeof path)) return;
+    if (!g_gl_ready || dw <= 0 || dh <= 0) return;
+
+    pixels = (uint8_t *)malloc((size_t)dw * dh * 4u);
+    if (!pixels) return;
+    glReadBuffer(GL_BACK);
+    glReadPixels(0, 0, dw, dh, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+
+    for (int y = 0; y < dh / 2; ++y) {
+        uint8_t *a = pixels + (size_t)y * dw * 4u;
+        uint8_t *b = pixels + (size_t)(dh - 1 - y) * dw * 4u;
+        for (int x = 0; x < dw * 4; ++x) {
+            uint8_t tmp = a[x];
+            a[x] = b[x];
+            b[x] = tmp;
+        }
+    }
+    surface = SDL_CreateRGBSurfaceWithFormatFrom(pixels, dw, dh, 32, dw * 4,
+                                                 SDL_PIXELFORMAT_RGBA32);
+    if (!surface) {
+        fprintf(stderr, "[gl] screenshot surface failed: %s\n", SDL_GetError());
+    } else {
+        if (SDL_SaveBMP(surface, path) != 0) {
+            fprintf(stderr, "[gl] screenshot failed: %s\n", SDL_GetError());
+        } else {
+            fprintf(stderr, "[gl] screenshot frame %u %dx%d -> %s\n",
+                    (unsigned)g_frame_number, dw, dh, path);
+        }
+        SDL_FreeSurface(surface);
+    }
+    free(pixels);
+}
+
+static int g_auto_thread_started;
+
+static void auto_map_point(int game_x, int game_y, int *wx, int *wy) {
+    int ww = 640, wh = 480;
+    if (g_window) SDL_GetWindowSize(g_window, &ww, &wh);
+    if (ww <= 0) ww = 640;
+    if (wh <= 0) wh = 480;
+    *wx = (int)((long long)game_x * ww / 640);
+    *wy = (int)((long long)game_y * wh / 480);
+}
+
+static void auto_push_key(SDL_Keycode sym, SDL_Scancode sc, int down) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+    e.key.timestamp = SDL_GetTicks();
+    e.key.windowID = g_window ? SDL_GetWindowID(g_window) : 0;
+    e.key.state = down ? SDL_PRESSED : SDL_RELEASED;
+    e.key.repeat = 0;
+    e.key.keysym.sym = sym;
+    e.key.keysym.scancode = sc;
+    e.key.keysym.mod = KMOD_NONE;
+    SDL_PushEvent(&e);
+}
+
+static void auto_push_motion(int x, int y) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_MOUSEMOTION;
+    e.motion.timestamp = SDL_GetTicks();
+    e.motion.windowID = g_window ? SDL_GetWindowID(g_window) : 0;
+    e.motion.x = x;
+    e.motion.y = y;
+    SDL_PushEvent(&e);
+}
+
+static void auto_push_button(int x, int y, int down) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+    e.button.timestamp = SDL_GetTicks();
+    e.button.windowID = g_window ? SDL_GetWindowID(g_window) : 0;
+    e.button.button = SDL_BUTTON_LEFT;
+    e.button.state = down ? SDL_PRESSED : SDL_RELEASED;
+    e.button.clicks = 1;
+    e.button.x = x;
+    e.button.y = y;
+    SDL_PushEvent(&e);
+}
+
+static int SDLCALL auto_profile_thread(void *data) {
+    int x, y;
+    (void)data;
+
+    fprintf(stderr, "[auto] thread: waiting for the profile screen\n");
+    SDL_Delay(3000);
+
+    auto_map_point(320, 225, &x, &y);
+    fprintf(stderr, "[auto] thread: click name field at %d,%d\n", x, y);
+    auto_push_motion(x, y);
+    SDL_Delay(250);
+    auto_push_button(x, y, 1);
+    SDL_Delay(150);
+    auto_push_button(x, y, 0);
+    SDL_Delay(250);
+
+    fprintf(stderr, "[auto] thread: type A\n");
+    auto_push_key(SDLK_a, SDL_SCANCODE_A, 1);
+    SDL_Delay(120);
+    auto_push_key(SDLK_a, SDL_SCANCODE_A, 0);
+    SDL_Delay(400);
+
+    auto_map_point(563, 401, &x, &y);
+    fprintf(stderr, "[auto] thread: click check at %d,%d\n", x, y);
+    auto_push_motion(x, y);
+    SDL_Delay(400);
+    auto_push_button(x, y, 1);
+    SDL_Delay(200);
+    auto_push_button(x, y, 0);
+    SDL_Delay(800);
+
+    fprintf(stderr, "[auto] thread: done\n");
+    return 0;
+}
+
+static void gl_auto_input_start(void) {
+    SDL_Thread *thread;
+    if (g_auto_thread_started || !getenv("LEGOCHESS_GL_AUTO_PROFILE")) return;
+    g_auto_thread_started = 1;
+    thread = SDL_CreateThread(auto_profile_thread, "auto-profile", NULL);
+    if (thread) SDL_DetachThread(thread);
+}
+
+static void gl_slot_dispatch(int index) {
+    uint32_t args[4];
+    uint32_t offset = (uint32_t)index * 4u;
+    uint32_t result = 1;
+    uint32_t call = g_slot_calls[index]++;
+
+    args[0] = A32(0);
+    args[1] = A32(1);
+    args[2] = A32(2);
+    args[3] = A32(3);
+
+    if (verbose() && call < 64) {
+        fprintf(stderr,
+                "[gl] slot 0x%02X from 0x%08X args %08X %08X %08X %08X\n",
+                offset, (unsigned)g_cur_func, args[0], args[1], args[2], args[3]);
+    }
+
+    if (offset == 0x48) g_current_texture_id = args[0];
+    if (offset == 0x40) g_current_state_id = args[0];
+
+    /* Bring-up: keep the software driver's mode/table registration alive while
+     * the native backend takes over frame and draw calls.  These two calls
+     * populate engine-side mode and texture-format tables that the KLib scene
+     * code consumes.  They will be replaced by native registration later. */
+    if (offset == 0x04 && g_original_slot[index]) {
+        result = hle_call_guest(g_original_slot[index], 4, args);
+        if (verbose()) {
+            fprintf(stderr, "[gl] delegated slot 0x04 -> 0x%08X\n",
+                    (unsigned)result);
+        }
+        dump_formats();
+    } else if (offset == 0x84 && g_original_slot[index]) {
+        result = hle_call_guest(g_original_slot[index], 1, args);
+        if (verbose()) {
+            fprintf(stderr, "[gl] delegated slot 0x84 -> 0x%08X\n",
+                    (unsigned)result);
+        }
+    }
+
+    if (offset == 0x0C) dump_tca(args[0], args[1]);
+    if (offset >= 0x54 && offset <= 0x7C) dump_vertices(offset, args[0]);
+    if (offset == 0x20) log_software_depth_constants();
+
+    if (g_gl_ready) {
+        switch (offset) {
+        case 0x0C:
+            gl_upload_tca(args[0], args[1]);
+            break;
+        case 0x18:
+            if (framelog_target() >= 0 &&
+                (int)g_frame_number == framelog_target()) {
+                fprintf(stderr, "[gl-frame] slot 0x18 args %08X %08X\n",
+                        (unsigned)args[0], (unsigned)args[1]);
+            }
+            break;
+        case 0x1C: {
+            uint32_t color = args[0];
+            if (framelog_target() >= 0 &&
+                (int)g_frame_number == framelog_target()) {
+                fprintf(stderr, "[gl-frame] clear1C color=%u,%u,%u\n",
+                        (unsigned)(color ? MEM8(color) : 0),
+                        (unsigned)(color ? MEM8(color + 1) : 0),
+                        (unsigned)(color ? MEM8(color + 2) : 0));
+            }
+            if (color) {
+                gl_clear_to((float)MEM8(color) / 255.0f,
+                            (float)MEM8(color + 1) / 255.0f,
+                            (float)MEM8(color + 2) / 255.0f);
+            }
+            break;
+        }
+        case 0x2C:
+            if (framelog_target() >= 0 &&
+                (int)g_frame_number == framelog_target()) {
+                fprintf(stderr, "[gl-frame] clear2C black\n");
+            }
+            gl_clear_to(0.0f, 0.0f, 0.0f);
+            break;
+        case 0x90:
+            g_depth_func = depth_func_from_glide(args[0]);
+            glDepthFunc(g_depth_func);
+            break;
+        case 0x20:
+            if (framelog_target() >= 0 &&
+                (int)g_frame_number == framelog_target()) {
+                fprintf(stderr, "[gl-frame] present frame %u\n",
+                        (unsigned)g_frame_number);
+            }
+            gl_update_view();
+            gl_auto_input_start();
+            gl_capture_frame();
+            ++g_frame_number;
+            g_framelog_count = 0;
+            if (g_window) SDL_GL_SwapWindow(g_window);
+            break;
+        default:
+            if (offset >= 0x54 && offset <= 0x7C) {
+                gl_draw_polygon(offset, args[0]);
+            }
+            break;
+        }
+    }
+
+    (void)g_active;
+    RET(result, 0);
+}
+
+#define GL_DEFINE_SLOT(n) \
+    static void gl_slot_##n(void) { gl_slot_dispatch(n); }
+GL_SLOT_LIST(GL_DEFINE_SLOT)
+
+#define GL_STR_(x) #x
+#define GL_STR(x) GL_STR_(x)
+#define GL_SLOT_NAME(n) "KLibGL_Slot" GL_STR(n)
+#define GL_SLOT_SHIM(n) { GL_SLOT_NAME(n), gl_slot_##n },
+
+static void gl_hook(void) {
+    uint32_t callbacks = A32(0);
+    uint32_t slot_base;
+    uint32_t count;
+    uint32_t index;
+
+    if (!callbacks) {
+        fprintf(stderr, "[gl] HookDll called without a callback table\n");
+        RET(0, 0);
+    }
+
+    slot_base = MEM32(callbacks + 4);   /* callback[1]: driver table base */
+    count = MEM32(callbacks + 12);      /* callback[3]: plugins already hooked */
+    if (!slot_base || !count) {
+        fprintf(stderr,
+                "[gl] HookDll cannot find a registered software driver "
+                "(base=%08X count=%u)\n",
+                slot_base, (unsigned)count);
+        RET(0, 0);
+    }
+
+    /* The engine increments callback[3] after each successful hook.  At this
+     * point the last registered slot is the software driver we replace. */
+    index = count - 1u;
+    {
+        uint32_t slot = slot_base + index * DRIVER_SLOT_STRIDE;
+        for (int i = 0; i < DRIVER_SLOT_COUNT; ++i) {
+            g_original_slot[i] = MEM32(slot + (uint32_t)i * 4u);
+            MEM32(slot + (uint32_t)i * 4u) = g_slot_va[i];
+        }
+        g_active = 1;
+        fprintf(stderr,
+                "[gl] hijacking driver slot %u at %08X (table base %08X)\n",
+                (unsigned)index, slot, slot_base);
+    }
+
+    /* Return failure: the engine discards this virtual module and keeps the
+     * software driver registration (whose function table is now ours). */
+    RET(0, 0);
+}
+
+static win32hle_shim win32hle_renderer[] = {
+    {"KLIB_OpenGL_HookDll", gl_hook},
+    GL_SLOT_LIST(GL_SLOT_SHIM)
+    {NULL, NULL},
+};
+
+void renderer_gl_register(void) {
+    char name[32];
+
+    if (g_registered) return;
+    g_registered = 1;
+
+    if (win32hle_register(win32hle_renderer) != DRIVER_SLOT_COUNT + 1) {
+        fprintf(stderr, "[gl] warning: unexpected shim registration count\n");
+    }
+
+    for (int i = 0; i < DRIVER_SLOT_COUNT; ++i) {
+        snprintf(name, sizeof name, "KLibGL_Slot%d", i);
+        g_slot_va[i] = hle_resolve(name);
+        if (!g_slot_va[i]) {
+            fprintf(stderr, "[gl] cannot resolve shim %s\n", name);
+            abort();
+        }
+    }
+
+    fprintf(stderr, "[gl] registered %d driver shims\n", DRIVER_SLOT_COUNT);
+}

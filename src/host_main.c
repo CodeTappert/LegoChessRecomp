@@ -23,6 +23,7 @@
 
 #include "host.h"
 #include "pe_loader.h"
+#include "renderer_gl.h"
 #include "win32hle.h"
 
 extern const win32hle_shim win32hle_extra[];
@@ -62,7 +63,7 @@ static void usage(const char *prog) {
     fprintf(stderr,
             "usage: %s --exe <Lego Chess.exe> --data <game-data-dir> [--headless]\n"
             "       [--preload <lifted-module.dll>]...\n"
-            "       [--language en|de|it | --langid <LANGID>]\n",
+            "       [--opengl] [--language en|de|it | --langid <LANGID>]\n",
             prog);
 }
 
@@ -102,6 +103,7 @@ int main(int argc, char **argv) {
     int have_langid = 0;
     uint16_t langid = 0x0409u;
     int headless = 0;
+    int opengl = 0;
 
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--exe") && i + 1 < argc) {
@@ -128,6 +130,8 @@ int main(int argc, char **argv) {
             preloads[npreloads++] = argv[++i];
         } else if (!strcmp(argv[i], "--headless")) {
             headless = 1;
+        } else if (!strcmp(argv[i], "--opengl")) {
+            opengl = 1;
         } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
             usage(argv[0]);
             return 0;
@@ -191,14 +195,30 @@ int main(int argc, char **argv) {
     hle_set_command_line(cmdline);
     /* Register before the built-in modules so these overrides win. */
     win32hle_register(win32hle_extra);
+    if (opengl) renderer_gl_register();
     hle_extra_set_system_language(langid);
     fprintf(stderr, "[host] system language id: 0x%04X\n", (unsigned)langid);
     recomp_host_init();
 
     fprintf(stderr, "[host] image: %s\n[host] data:  %s\n", exe_abs, data_abs);
+    if (opengl && !headless) {
+        hle_screen_gl = 1;
+        if (renderer_gl_prepare_screen() != 0) {
+            fprintf(stderr, "[host] cannot prepare the OpenGL screen\n");
+            return 2;
+        }
+    } else if (opengl) {
+        fprintf(stderr, "[host] headless: OpenGL presentation is disabled\n");
+    }
     if (hle_screen_open("LEGO Chess", 0, headless) != 0) {
         fprintf(stderr, "[host] cannot open the host screen\n");
         return 2;
+    }
+    if (opengl && !headless) {
+        if (renderer_gl_init_display() != 0) {
+            fprintf(stderr, "[host] cannot create the OpenGL display\n");
+            return 2;
+        }
     }
 
     if (recomp_host_boot_permissive(exe_abs) != 0) {
@@ -231,6 +251,15 @@ int main(int argc, char **argv) {
         } else {
             fprintf(stderr, "[host] preload entry 0x%08X has no lifted body\n", img.entry);
         }
+    }
+
+    if (opengl) {
+        uint32_t module = hle_module_add_virtual("KLIB_OpenGL_PlugIn.dll", 0x7A000000u);
+        if (!module) {
+            fprintf(stderr, "[host] cannot register the virtual OpenGL module\n");
+            return 2;
+        }
+        fprintf(stderr, "[host] virtual OpenGL module at 0x%08X\n", module);
     }
 
     uint32_t result = recomp_host_run();

@@ -23,10 +23,31 @@ index 82e1a98..0adb55c 100644
  #define RECOMP_SHARED_DATA __attribute__((weak))
  #endif
 diff --git a/runtime/win32hle/module.c b/runtime/win32hle/module.c
-index b4bd7b8..d4235f3 100644
+index b4bd7b8..8e9f8ce 100644
 --- a/runtime/win32hle/module.c
 +++ b/runtime/win32hle/module.c
-@@ -141,7 +141,9 @@ static void k_LoadLibraryA(void) {
+@@ -81,6 +81,20 @@ void hle_set_module_path(const char *real) {
+     else hle_module_add(g, 0x00400000u, 0, 0, 1);
+ }
+ 
++/* A host-provided renderer can expose an export table without shipping a guest
++ * PE. Marking the entry as a system module makes GetProcAddress resolve names
++ * through the HLE shim registry, just as it does for kernel32/user32. */
++uint32_t hle_module_add_virtual(const char *guest_path, uint32_t base) {
++    int i = find_by_name(guest_path);
++    if (i >= 0) return g_mod[i].base;
++    if (!base) base = 0x7A000000u;
++    i = hle_module_add(guest_path, base, 0, 0, 0);
++    if (i < 0) return 0;
++    g_mod[i].system = 1;
++    fprintf(stderr, "[module] virtual module %s -> 0x%08X\n", guest_path, base);
++    return base;
++}
++
+ static uint32_t system_module(const char *name) {
+     char b[64];
+     base_of(name, b, sizeof b);
+@@ -141,7 +155,9 @@ static void k_LoadLibraryA(void) {
          found = hle_host_path(g, host, sizeof host);
      }
      pe_image img;
@@ -37,7 +58,7 @@ index b4bd7b8..d4235f3 100644
          fprintf(stderr, "[module] LoadLibraryA(\"%s\"): not found\n", name);
          hle_set_last_error(ERROR_MOD_NOT_FOUND);
          RET(0, 1);
-@@ -149,11 +151,54 @@ static void k_LoadLibraryA(void) {
+@@ -149,11 +165,54 @@ static void k_LoadLibraryA(void) {
      char g[600];
      hle_guest_path(host, g, sizeof g);
      hle_module_add(g, img.base, img.resource_rva, img.resource_size, 0);
@@ -93,7 +114,7 @@ index b4bd7b8..d4235f3 100644
  static void k_GetProcAddress(void) {                     /* (hModule, name or ordinal) */
      int i = find_mod(A32(0));
      uint32_t n = A32(1), va = 0;
-@@ -165,11 +210,16 @@ static void k_GetProcAddress(void) {                     /* (hModule, name or or
+@@ -165,11 +224,16 @@ static void k_GetProcAddress(void) {                     /* (hModule, name or or
          } else {
              va = hle_resolve((const char *)hle_ptr(n));
          }
@@ -110,3 +131,17 @@ index b4bd7b8..d4235f3 100644
      }
      RET(va, 2);
  }
+diff --git a/runtime/win32hle/win32hle.h b/runtime/win32hle/win32hle.h
+index da8e5c9..2501b1e 100644
+--- a/runtime/win32hle/win32hle.h
++++ b/runtime/win32hle/win32hle.h
+@@ -293,6 +293,9 @@ int   hle_exe_path(char *out, size_t n);           /* this program's own path (t
+  * The host adds its main image (main_image 1); LoadLibraryA adds DLLs. A
+  * NULL module is the main image. */
+ int      hle_module_add(const char *guest_path, uint32_t base, uint32_t rsrc_rva, uint32_t rsrc_size, int main_image);
++/* Register a pseudo-module with no image. Its named exports resolve through the
++ * HLE shim registry. 0 leaves the handle unspecified. */
++uint32_t hle_module_add_virtual(const char *guest_path, uint32_t base);
+ uint32_t hle_find_resource(uint32_t hmod, uint32_t name, uint32_t type);   /* HRSRC, or 0 */
+ uint32_t hle_first_resource(uint32_t hmod, uint32_t type);                /* the first of a type: HRSRC, or 0 */
+ /* The main EXE's own icon, from its first icon group: the largest DIB image

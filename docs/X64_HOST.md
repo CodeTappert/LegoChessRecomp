@@ -149,10 +149,12 @@ SDL2_ttf 2.24.0. The runtime is compiled with
   `0x0045FB0D` and 124 other recovered entry points. The scan is implemented in
   `tools/lift_game.py`.
 - **Language selection:** the 2.06B executable uses `GetSystemDefaultLangID` to
-  choose its language. The host shim defaults to `0x0409` (English) and now
-  accepts `--language en|de|it` or an explicit `--langid`. The localized data
-  directories also supply the matching `text.txt`, `.loc` files, sounds and
-  intro movies.
+  choose its language. The host defaults to `0x0409` (English) and accepts
+  `--language en|de|it` or an explicit `--langid`. If neither option is given,
+  it reads `game_build.code` from `extracted.json` in the game data directory;
+  setup copies that metadata there, and a directory without it defaults to
+  English. The localized data directories also supply the matching `text.txt`,
+  `.loc` files, sounds and intro movies.
 
 ## Current audio/video/input state
 
@@ -213,6 +215,7 @@ the shim ABI. The four CTest runtime tests also pass on Linux x86-64 (Alpine
 4. **Linux host:** the target builds and renders the localized profile screens;
    add a reproducible container/CI build and validate full gameplay and audio
    parity.
-5. **Packaging:** add a launcher that selects the language automatically from the
-   extracted manifest and hide the console in release builds, while continuing
-   to require user-supplied game data.
+5. **Packaging:** automatic language selection now comes from the manifest copy
+   in the game data directory. Add a release launcher that hides the console and
+   installs the host/scripts, while continuing to require user-supplied game
+   data.

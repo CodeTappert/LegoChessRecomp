@@ -59,11 +59,60 @@ static int language_langid(const char *name, uint16_t *out) {
     return -1;
 }
 
+/* setup writes extracted.json into the game data directory. Read game_build.code
+ * from it when the user did not force a language on the command line. */
+static int detect_manifest_language(const char *data_dir, uint16_t *out) {
+    char path[4096];
+    if (snprintf(path, sizeof path, "%s/extracted.json", data_dir) >= (int)sizeof path)
+        return 0;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    long size;
+    if (fseek(fp, 0, SEEK_END) != 0 || (size = ftell(fp)) <= 0 ||
+        size > 16 * 1024 * 1024 || fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return 0;
+    }
+    char *text = (char *)malloc((size_t)size + 1);
+    if (!text) {
+        fclose(fp);
+        return 0;
+    }
+    size_t got = fread(text, 1, (size_t)size, fp);
+    fclose(fp);
+    text[got] = '\0';
+    int found = 0;
+    char *build = strstr(text, "\"game_build\"");
+    char *code = build ? strstr(build, "\"code\"") : NULL;
+    if (code) {
+        char *p = strchr(code + 6, ':');
+        if (p) {
+            ++p;
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+            if (*p == '"') {
+                ++p;
+                char tag[16];
+                size_t n = 0;
+                while (*p && *p != '"' && n + 1 < sizeof tag) tag[n++] = *p++;
+                tag[n] = '\0';
+                uint16_t detected = 0;
+                if (language_langid(tag, &detected) == 0) {
+                    *out = detected;
+                    found = 1;
+                }
+            }
+        }
+    }
+    free(text);
+    return found;
+}
+
 static void usage(const char *prog) {
     fprintf(stderr,
             "usage: %s --exe <Lego Chess.exe> --data <game-data-dir> [--headless]\n"
             "       [--preload <lifted-module.dll>]...\n"
-            "       [--opengl] [--language en|de|it | --langid <LANGID>]\n",
+            "       [--opengl] [--language en|de|it | --langid <LANGID>]\n"
+            "       If neither language option is given, extracted.json in --data selects it.\n",
             prog);
 }
 
@@ -182,6 +231,18 @@ int main(int argc, char **argv) {
                 data_abs, strerror(errno));
         return 2;
     }
+
+    int auto_language = 0;
+    if (!language && !have_langid) {
+        uint16_t detected = 0;
+        if (detect_manifest_language(data_abs, &detected)) {
+            langid = detected;
+            auto_language = 1;
+        }
+    }
+    if (auto_language)
+        fprintf(stderr, "[host] language from extracted.json: 0x%04X\n",
+                (unsigned)langid);
 
     char cmdline[4096 + 3];
     if (strlen(exe_abs) + 3 >= sizeof cmdline) {

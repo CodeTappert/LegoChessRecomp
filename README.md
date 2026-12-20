@@ -32,8 +32,8 @@ and `work/` directories.
   Italian localized profile screens render correctly.
 - **Still in progress:** the audio path still has bring-up stubs for 4-bit ADPCM
   decoding, MIDI music and AVI intro playback. Full chess gameplay and save/load
-  validation, automatic language selection from the extraction manifest, and a
-  packaged launcher remain.
+  validation, and a packaged launcher (including a console-less release build)
+  remain.
 - The shared code target for all three languages is the official 2.06B
   executable. The localized 1.0 executables differ; 2.06B is international and
   installs the same executable for every language. Language differences live in
@@ -114,7 +114,8 @@ The extractor:
 - handles the case difference between the 1.0 `*_PlugIn.dll` and 2.06B
   `*_Plugin.dll` names when overlaying the update;
 - writes `<work-dir>/extracted.json` with source hashes, the selected text-table
-  hash, asset counts and the selected baseline.
+  hash, asset counts and the selected baseline, and copies the same metadata to
+  `<game-dir>/extracted.json` so the host can select the language automatically.
 
 The command fails closed on an unsupported ISO or update unless
 `--allow-unknown-build` is explicitly passed. The current host build targets the
@@ -196,9 +197,12 @@ For a windowless host smoke test, add `--headless` with `--opengl`; the engine
 driver setup and game logic run without presenting a window.
 
 `--language` accepts `en`, `de` or `it`; `--langid` accepts any 16-bit Windows
-LANGID (for example `0x0407`). The host overrides `GetSystemDefaultLangID`
-because the 2.06B executable chooses its language from the primary Windows
-language.
+LANGID (for example `0x0407`). If neither option is given, the host reads
+`game_build.code` from `extracted.json` in the game data directory (written by
+setup) and selects that language; a data directory without the manifest defaults
+to English. An explicit option overrides the manifest. The host overrides
+`GetSystemDefaultLangID` because the 2.06B executable chooses its language from
+the primary Windows language.
 
 ### Linux host build
 
@@ -270,8 +274,9 @@ SDL2 2.28.5, SDL2_ttf 2.20.2 and Mesa 24.0.9 llvmpipe (OpenGL 4.5 compatibility)
   selection needs the cursor to rest over the figure briefly. The host now
   coalesces mouse-move messages and latches short button presses, but the
   hover timing still needs a proper fix.
-- Language selection is a host option; the extraction manifest records the
-  language, but there is no launcher yet that passes it automatically.
+- Language selection is automatic from `<game-dir>/extracted.json` (or an
+  explicit `--language`/`--langid`); a packaged launcher that hides the console
+  in release builds still needs work.
 - The Linux host builds and has been verified headlessly and under Xvfb/Mesa;
   full Linux gameplay/audio parity and a packaged distribution still need work.
 
@@ -308,6 +313,7 @@ Runtime output:
 
 ```text
 game/<lang>/                complete installed game data (ignored)
+game/<lang>/extracted.json   setup metadata for language auto-selection (ignored)
 work/<lang>/original/base/   localized base 1.0 exe and renderer DLLs (ignored)
 work/<lang>/original/2.06b/  2.06B exe and renderer DLLs (ignored)
 work/<lang>/recomp/          generated main-executable C (ignored)

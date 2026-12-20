@@ -283,6 +283,21 @@ def _extract_update(
     return info, modules
 
 
+def _write_extraction_manifest(game_dir: Path, work_dir: Path, manifest: dict) -> tuple[Path, Path]:
+    """Write the extraction manifest in the work directory and the game data.
+
+    The host reads ``game_build.code`` from the copy in the data directory to
+    pick the language automatically when ``--language``/``--langid`` are not
+    given. The copy contains metadata only, never game files.
+    """
+    text = json.dumps(manifest, indent=2) + "\n"
+    work_manifest = work_dir / "extracted.json"
+    work_manifest.write_text(text, encoding="utf-8")
+    game_manifest = game_dir / "extracted.json"
+    game_manifest.write_text(text, encoding="utf-8")
+    return work_manifest, game_manifest
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -450,9 +465,9 @@ def main(argv: list[str] | None = None) -> int:
             "update": update_info,
             "selected_baseline": selected,
         }
-        manifest_path = work_dir / "extracted.json"
-        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        manifest_path, game_manifest_path = _write_extraction_manifest(game_dir, work_dir, manifest)
         print(f"[setup] wrote {manifest_path}")
+        print(f"[setup] wrote {game_manifest_path}")
         print(f"[setup] selected baseline: {selected['label']}")
         return 0
     except (SetupError, IsoTreeError, MainZError, UpdateError) as exc:

@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,7 +11,7 @@ from legochess_setup.builds import (
     identify_game_build,
     identify_update,
 )
-from legochess_setup.cli import SetupError, _safe_join
+from legochess_setup.cli import SetupError, _safe_join, _write_extraction_manifest
 
 
 class SafeJoinTests(unittest.TestCase):
@@ -26,6 +27,22 @@ class SafeJoinTests(unittest.TestCase):
                 with self.subTest(bad=bad):
                     with self.assertRaises(SetupError):
                         _safe_join(base, bad)
+
+
+class ManifestTests(unittest.TestCase):
+    def test_manifest_is_written_to_work_and_game_dirs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            game = root / "game"
+            work = root / "work"
+            game.mkdir()
+            work.mkdir()
+            manifest = {"game_build": {"code": "de", "language": "German"}}
+            work_path, game_path = _write_extraction_manifest(game, work, manifest)
+            self.assertEqual(json.loads(work_path.read_text(encoding="utf-8")), manifest)
+            self.assertEqual(json.loads(game_path.read_text(encoding="utf-8")), manifest)
+            self.assertEqual(work_path.parent, work)
+            self.assertEqual(game_path.parent, game)
 
 
 class BuildIdentificationTests(unittest.TestCase):

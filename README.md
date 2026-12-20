@@ -12,8 +12,11 @@ and `work/` directories.
 
 - **M0 implemented:** user-supplied ISO/update extraction and build validation.
   English, German and Italian 1.0 discs are identified by their core-data hashes.
-- **Next:** x64 based-memory host, import layer, first message pump, then the
-  software renderer as a correctness reference.
+- **x64 host spike:** pcrecomp's portable win32hle runtime builds and runs as a
+  64-bit Windows executable with the based guest-memory model. Core world/input/
+  sound self-tests pass. See [docs/X64_HOST.md](docs/X64_HOST.md).
+- **Next:** integrate generated game code with that host, add the import layer,
+  first message pump, then the software renderer as a correctness reference.
 - The shared code target for all three languages is the official 2.06B
   executable. The localized 1.0 executables differ; the 2.06B updater is
   international and installs the same executable/plugins for every language.
@@ -37,8 +40,7 @@ other languages and the sources used to verify them.
 - `pip install -r requirements.txt` (pycdlib)
 - A supported LEGO Chess ISO. BIN/CUE images must be converted to ISO first.
 - The official 2.06B update installer (`Upgrade206b_int.exe`), or the ZIP that
-  contains it. This is the recommended/required common code baseline for a
-  multilingual build.
+  contains it. This is the common code baseline for the multilingual build.
 
 ## Setup (extraction stage)
 
@@ -91,6 +93,7 @@ The command fails closed on an unsupported ISO or update unless
 extract_game.py             CLI entry point
 docs/
   LOCALIZED_TITLES.md       localized product names and sources
+  X64_HOST.md               Windows x64 host build findings
 legochess_setup/
   builds.py                 known build hashes and localized profile data
   dcl.py                    PKWARE DCL decompressor (zlib blast port via pcrecomp)
@@ -105,9 +108,9 @@ Runtime output:
 
 ```text
 game/<lang>/                extracted assets used by the future host (ignored)
-work/<lang>/original/base/  localized base 1.0 exe and renderer DLLs (ignored)
-work/<lang>/original/2.06b/ 2.06B exe and renderer DLLs (ignored)
-work/<lang>/extracted.json  extraction manifest (ignored)
+work/<lang>/original/base/   localized base 1.0 exe and renderer DLLs (ignored)
+work/<lang>/original/2.06b/  2.06B exe and renderer DLLs (ignored)
+work/<lang>/extracted.json   extraction manifest (ignored)
 ```
 
 ## Design notes
@@ -118,9 +121,9 @@ work/<lang>/extracted.json  extraction manifest (ignored)
 - The renderer is isolated behind the game's dynamically loaded KLIB plugin
   interface. The intended renderer is a new OpenGL backend (Vulkan optional),
   not a Direct3D translation layer.
-- The x64 target will use a based guest-memory model, preserving the original
-  32-bit guest addresses inside a 4 GB arena. The host and import layer are not
-  implemented yet.
+- The x64 target uses a based guest-memory model, preserving the original
+  32-bit guest addresses inside a 4 GB arena. The runtime's x64 Windows build is
+  validated; the game-specific host and import layer are not implemented yet.
 
 ## License
 

@@ -48,6 +48,7 @@ class GameBuild:
 
     code: str
     language: str
+    title: str
     label: str
     core_hashes: Mapping[str, str]
     base_exe_sha256: str
@@ -67,6 +68,7 @@ class UpdateBuild:
 ENGLISH_1_0 = GameBuild(
     code="en",
     language="English",
+    title="LEGO Chess",
     label="English (UK/International) 1.0",
     core_hashes={
         "main.z": "abec290e9d98a8a1f3170e24bf5c6d37103718a413db2bf026b756590e64cedd",
@@ -82,9 +84,49 @@ ENGLISH_1_0 = GameBuild(
     },
 )
 
-# Add German/Italian 1.0 dictionaries here as their ISOs arrive.  The extractor
-# identifies a build by its four core-data hashes.
-KNOWN_GAME_BUILDS = (ENGLISH_1_0,)
+# German and Italian retail ISOs supplied for the multilingual target.  Their
+# pirates.res/western.res are identical to the English release; main.z and
+# tutorial.res carry the localization.  Both use a later 1.0 executable build
+# than the English UK/international disc.
+GERMAN_1_0 = GameBuild(
+    code="de",
+    language="German",
+    title="LEGO Schach",
+    label="German (LEGO Schach) 1.0",
+    core_hashes={
+        "main.z": "02357e75ac09509b005197e449735aa132010a00c04fd9f8c202e92d4a93c90f",
+        "pirates.res": "84cd5ad88ce0feac9ab0e235c59329a1cb4b9a205ba175d2913b49a02ca70c30",
+        "western.res": "7d98d520b042a9f9746b9d399e4417a46d2428ff48f847d73786175a1f3b9255",
+        "tutorial.res": "c5f5c46d538416e4090041de6399616bd36d155e69f1186061b0a30f3e2b1733",
+    },
+    base_exe_sha256="6201cf6ffba68545b6f4e1ba87777d56b1b70d3610df6224fe0dfd26503d1d81",
+    base_plugin_hashes={
+        "KLIB_DirectX_PlugIn.dll": "47da89fa8aab307b5b0a170cd5e4124a7c069dae6f50262b14354e813167ee0c",
+        "KLIB_Glide_PlugIn.dll": "34ad9494eee5e5093072be4e86e139bdc1c21e833bfd9f928f495b53333b05af",
+        "KLIB_Software_PlugIn.dll": "5709d849bebd76b9f47025bc62c137fdc6ecd5253f8313c804ae60a641ae0ae4",
+    },
+)
+
+ITALIAN_1_0 = GameBuild(
+    code="it",
+    language="Italian",
+    title="LEGO Scacchi",
+    label="Italian (LEGO Scacchi) 1.0",
+    core_hashes={
+        "main.z": "c9fa6b2df7e0c2e7c500c3eea6aba4fdea9993f8001364a1488cf06ee5ebd01f",
+        "pirates.res": "84cd5ad88ce0feac9ab0e235c59329a1cb4b9a205ba175d2913b49a02ca70c30",
+        "western.res": "7d98d520b042a9f9746b9d399e4417a46d2428ff48f847d73786175a1f3b9255",
+        "tutorial.res": "3951986fde9cefdc0a152b122b17f4d1c51e99d3442fa94737fe707f6cc72cb8",
+    },
+    base_exe_sha256="9db6f280d024fc944e13d106eeb2cc7b894ebfb266eb6a9e8a31fdd86e1585dd",
+    base_plugin_hashes={
+        "KLIB_DirectX_PlugIn.dll": "47da89fa8aab307b5b0a170cd5e4124a7c069dae6f50262b14354e813167ee0c",
+        "KLIB_Glide_PlugIn.dll": "34ad9494eee5e5093072be4e86e139bdc1c21e833bfd9f928f495b53333b05af",
+        "KLIB_Software_PlugIn.dll": "5709d849bebd76b9f47025bc62c137fdc6ecd5253f8313c804ae60a641ae0ae4",
+    },
+)
+
+KNOWN_GAME_BUILDS = (ENGLISH_1_0, GERMAN_1_0, ITALIAN_1_0)
 
 # Official 2.06B international update (Upgrade206b_int.exe).  The update helper
 # also ships logo.bmp/PatchReadme.txt/run_me.exe, which are not game runtime

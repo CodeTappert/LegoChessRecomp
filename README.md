@@ -5,39 +5,60 @@ game LEGO Chess. The goal is a native Windows x64 port with an OpenGL/Vulkan
 renderer (no DirectDraw/Direct3D/Glide wrapper), followed by a Linux build.
 
 The repository contains no game data. Users must supply their own ISO and the
-official 2.06B update. Extracted data and generated lifted code live in ignored
-`game/` and `work/` directories.
+official 2.06B update. Extracted data and generated code live in ignored `game/`
+and `work/` directories.
 
 ## Status
 
-- **M0 (in progress):** user-supplied ISO/patch extraction and build validation.
-  English 1.0 and the international 2.06B update are supported. The extractor
-  can also unpack the base executable/renderer DLLs from `main.z` for lifting.
+- **M0 implemented:** user-supplied ISO/update extraction and build validation.
+  English, German and Italian 1.0 discs are identified by their core-data hashes.
 - **Next:** x64 based-memory host, import layer, first message pump, then the
   software renderer as a correctness reference.
-- German and Italian ISOs are planned additional target profiles. They are not
-  supported until their hashes and layouts have been tested.
+- The shared code target for all three languages is the official 2.06B
+  executable. The localized 1.0 executables differ; the 2.06B updater is
+  international and installs the same executable/plugins for every language.
+  Language differences live in the game data archives (notably `main.z`,
+  `tutorial.res` and the `intro/` movies).
+
+## Supported releases
+
+| Language | Official title | Build |
+|---|---|---|
+| English | LEGO Chess | UK/International 1.0 |
+| German | LEGO Schach | 1.0 |
+| Italian | LEGO Scacchi | 1.0 |
+
+See [docs/LOCALIZED_TITLES.md](docs/LOCALIZED_TITLES.md) for the names used in
+other languages and the sources used to verify them.
 
 ## Requirements for this stage
 
 - Python 3.10 or newer
 - `pip install -r requirements.txt` (pycdlib)
-- The user's own LEGO Chess ISO
+- A supported LEGO Chess ISO. BIN/CUE images must be converted to ISO first.
 - The official 2.06B update installer (`Upgrade206b_int.exe`), or the ZIP that
-  contains it
-
-The original English ISO is the UK/International English release. The official
-2.06B update is the recommended code baseline; without it the setup selects the
-base 1.0 executable from `main.z`.
+  contains it. This is the recommended/required common code baseline for a
+  multilingual build.
 
 ## Setup (extraction stage)
 
-From this directory:
+From this directory, use one data/work pair per language so that the language
+sets do not overwrite each other:
 
 ```powershell
 pip install -r requirements.txt
-python extract_game.py --iso "D:\path\LEGO Chess.iso" `
-  --patch "D:\path\Upgrade206b_int.exe"
+
+python extract_game.py --iso "D:\isos\LEGO Chess.iso" `
+  --patch "D:\isos\Upgrade206b_int.exe" `
+  --game-dir game/en --work-dir work/en
+
+python extract_game.py --iso "D:\isos\LEGO Schach (Germany).iso" `
+  --patch "D:\isos\Upgrade206b_int.exe" `
+  --game-dir game/de --work-dir work/de
+
+python extract_game.py --iso "D:\isos\LEGO Scacchi (Italy) (Rerelease).iso" `
+  --patch "D:\isos\Upgrade206b_int.exe" `
+  --game-dir game/it --work-dir work/it
 ```
 
 Useful options:
@@ -52,12 +73,14 @@ The extractor:
 
 - extracts `main.z`, `pirates.res`, `western.res`, `tutorial.res` and the `intro/`
   movie tree from the ISO;
-- verifies known core-file hashes and reports the detected build;
-- extracts base `Lego Chess.exe` and the three renderer DLLs from `main.z` into
-  `work/original/base/`;
+- verifies the known core-file hashes and reports the detected language/build;
+- extracts the localized base `Lego Chess.exe` and three renderer DLLs from
+  `main.z` into `work/<lang>/original/base/`;
 - if supplied, extracts the 2.06B executable/plugins into
-  `work/original/2.06b/`, and its `puzzles2.cdf`/registration BMPs into `game/`;
-- writes `work/extracted.json` with source hashes and the selected baseline.
+  `work/<lang>/original/2.06b/`, and its `puzzles2.cdf`/registration BMPs into
+  `game/<lang>/`;
+- writes `work/<lang>/extracted.json` with source hashes and the selected
+  baseline.
 
 The command fails closed on an unsupported ISO or update unless
 `--allow-unknown-build` is explicitly passed.
@@ -66,6 +89,8 @@ The command fails closed on an unsupported ISO or update unless
 
 ```text
 extract_game.py             CLI entry point
+docs/
+  LOCALIZED_TITLES.md       localized product names and sources
 legochess_setup/
   builds.py                 known build hashes and localized profile data
   dcl.py                    PKWARE DCL decompressor (zlib blast port via pcrecomp)
@@ -79,17 +104,17 @@ tests/                      synthetic-data unit tests; no game files required
 Runtime output:
 
 ```text
-game/                       extracted assets used by the future host (ignored)
-work/original/base/         base 1.0 exe and renderer DLLs (ignored)
-work/original/2.06b/        2.06B exe and renderer DLLs (ignored)
-work/extracted.json         extraction manifest (ignored)
+game/<lang>/                extracted assets used by the future host (ignored)
+work/<lang>/original/base/  localized base 1.0 exe and renderer DLLs (ignored)
+work/<lang>/original/2.06b/ 2.06B exe and renderer DLLs (ignored)
+work/<lang>/extracted.json  extraction manifest (ignored)
 ```
 
 ## Design notes
 
-- The base game executable can be lifted with
-  [pcrecomp](https://github.com/sp00nznet/pcrecomp). A trial lift of the 2.06B
-  executable and its renderer plugins completed without reported lift failures.
+- The 2.06B executable and renderer plugins lift with
+  [pcrecomp](https://github.com/sp00nznet/pcrecomp). A trial lift completed
+  without reported lift failures.
 - The renderer is isolated behind the game's dynamically loaded KLIB plugin
   interface. The intended renderer is a new OpenGL backend (Vulkan optional),
   not a Direct3D translation layer.

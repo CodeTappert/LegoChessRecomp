@@ -269,10 +269,14 @@ def main(argv: list[str] | None = None) -> int:
                 )
             game_label = "Unknown game build"
             game_code = "unknown"
+            game_language = None
+            game_title = None
             print("[setup] WARNING: unknown game build; continuing by request")
         else:
             game_label = game_build.label
             game_code = game_build.code
+            game_language = game_build.language
+            game_title = game_build.title
             print(f"[setup] detected {game_build.language} build: {game_build.label}")
 
         archive = MainZArchive.from_path(game_dir / "main.z")
@@ -338,6 +342,8 @@ def main(argv: list[str] | None = None) -> int:
             "iso": {"file": iso_path.name, "files": core_hashes},
             "game_build": {
                 "code": game_code,
+                "language": game_language,
+                "title": game_title,
                 "label": game_label,
                 "runtime_files": sorted(set(runtime_files)),
             },

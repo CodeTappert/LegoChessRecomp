@@ -4,6 +4,8 @@ from pathlib import Path
 
 from legochess_setup.builds import (
     ENGLISH_1_0,
+    GERMAN_1_0,
+    ITALIAN_1_0,
     UPDATE_2_06B,
     identify_game_build,
     identify_update,
@@ -29,6 +31,12 @@ class SafeJoinTests(unittest.TestCase):
 class BuildIdentificationTests(unittest.TestCase):
     def test_english_build_is_recognized(self):
         self.assertIs(identify_game_build(ENGLISH_1_0.core_hashes), ENGLISH_1_0)
+
+    def test_localized_builds_are_recognized(self):
+        for build in (GERMAN_1_0, ITALIAN_1_0):
+            with self.subTest(build=build.code):
+                self.assertIs(identify_game_build(build.core_hashes), build)
+                self.assertEqual(build.title, {"de": "LEGO Schach", "it": "LEGO Scacchi"}[build.code])
 
     def test_update_is_recognized(self):
         self.assertIs(identify_update(UPDATE_2_06B.file_hashes), UPDATE_2_06B)

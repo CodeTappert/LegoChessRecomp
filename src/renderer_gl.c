@@ -78,6 +78,12 @@ static int verbose(void) {
     return g_verbose;
 }
 
+static int inputlog_enabled(void) {
+    static int value = -1;
+    if (value < 0) value = getenv("LEGOCHESS_GL_INPUTLOG") ? 1 : 0;
+    return value;
+}
+
 /* Diagnostic dumps used while establishing the KLib data formats. */
 static int g_dump_formats_done;
 static int g_tca_dumps;
@@ -1157,6 +1163,18 @@ static void gl_slot_dispatch(int index) {
             gl_update_view();
             gl_auto_input_start();
             gl_capture_frame();
+            if (inputlog_enabled() && g_frame_number % 60u == 0u) {
+                int hx, hy;
+                hle_input_position(&hx, &hy);
+                fprintf(stderr,
+                        "[input-log] frame=%u t=%u g48c794=%u lbutton_reads=%d "
+                        "cursor=%d,%d game=%u,%u\n",
+                        (unsigned)g_frame_number, (unsigned)hle_ticks_ms(),
+                        (unsigned)MEM32(0x48C794u), hle_lbutton_reads,
+                        hx, hy,
+                        (unsigned)(MEM32(0x48BE04u) & 0xFFFFu),
+                        (unsigned)(MEM32(0x48BE00u) & 0xFFFFu));
+            }
             ++g_frame_number;
             g_framelog_count = 0;
             if (g_window) SDL_GL_SwapWindow(g_window);

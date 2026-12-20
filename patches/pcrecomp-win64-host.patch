@@ -131,11 +131,117 @@ index b4bd7b8..8e9f8ce 100644
      }
      RET(va, 2);
  }
+diff --git a/runtime/win32hle/user32.c b/runtime/win32hle/user32.c
+index 86ff7a4..687edd8 100644
+--- a/runtime/win32hle/user32.c
++++ b/runtime/win32hle/user32.c
+@@ -152,6 +152,13 @@ static void set_focus(uint32_t h);
+ static int g_screen_w = 640, g_screen_h = 480;
+ static int g_cursor_x, g_cursor_y, g_cursor_shown = 0;
+ static uint8_t g_keys[256];                      /* bit 7: down, bit 0: toggled */
++/* A button can go down and up between two polls of GetAsyncKeyState. Real
++ * Windows gives the game only the current state; a port that polls less often
++ * (or at an uneven frame time) then loses clicks. Keep the down edge for one
++ * read, for a short time only, so a click cannot leak into a later screen. */
++static uint8_t g_button_latch;                   /* bits 1, 2, 4: VK_L/M/RBUTTON */
++static uint32_t g_button_latch_ms;
++#define BUTTON_LATCH_MS 250u
+ static void (*g_pump)(void);
+ 
+ void hle_set_pump_hook(void (*fn)(void)) { g_pump = fn; }
+@@ -243,6 +250,24 @@ static int g_quit; static uint32_t g_quit_code;
+  * thread pumping its own messages (sound.dll's, with PeekMessage(NULL)) must
+  * not take the game window's. */
+ static void q_push_to(uint32_t h, uint32_t m, uint32_t w, uint32_t l, uint32_t thread) {
++    /* Windows keeps one pending mouse move per window. Coalescing them here
++     * also keeps a burst of moves from pushing the following button and key
++     * messages out of the queue (which used to drop the oldest message).
++     * Only the most recent message for that window may be coalesced: a move
++     * arriving after a queued button belongs after it, not at the button's
++     * earlier position. */
++    if (m == WM_MOUSEMOVE) {
++        for (int i = g_qn - 1; i >= 0; i--) {
++            if (g_q[i].hwnd != h || g_q[i].thread != thread) continue;
++            if (g_q[i].message != WM_MOUSEMOVE) break;
++            g_q[i].wParam = w;
++            g_q[i].lParam = l;
++            g_q[i].time = hle_ticks_ms();
++            g_q[i].x = g_cursor_x;
++            g_q[i].y = g_cursor_y;
++            return;
++        }
++    }
+     if (g_qn == QN) { memmove(g_q, g_q + 1, sizeof g_q[0] * (QN - 1)); g_qn--; }
+     msg_t x = { h, m, w, l, hle_ticks_ms(), g_cursor_x, g_cursor_y, thread };
+     g_q[g_qn++] = x;
+@@ -740,6 +765,7 @@ static uint32_t mk_state(void) {
+            (g_keys[VK_CONTROL] & 0x80 ? 8u : 0u) | (g_keys[0x04] & 0x80 ? 0x10u : 0u);
+ }
+ void (*hle_input_hook)(void);                           /* the input state changed (dinput.c) */
++void (*hle_input_host_hook)(int screen_x, int screen_y); /* host-specific sync, before the button byte changes */
+ /* The mouse's movement, counted without the screen's edges: DirectInput's
+  * relative axes read it. A cursor that moves counts; one put somewhere
+  * (SetCursorPos, hle_input_cursor) does not, as on Windows. */
+@@ -747,9 +773,14 @@ static int g_raw_x, g_raw_y;
+ void hle_input_mouse(uint32_t message, int sx, int sy) {
+     g_raw_x += sx - g_cursor_x, g_raw_y += sy - g_cursor_y;
+     g_cursor_x = sx, g_cursor_y = sy;
++    if (hle_input_host_hook) hle_input_host_hook(sx, sy);
+     uint32_t vk = message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ? 1 : message == WM_RBUTTONDOWN || message == WM_RBUTTONUP ? 2
+                 : message == WM_MBUTTONDOWN || message == WM_MBUTTONUP ? 4 : 0;
+     int down = message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN;
++    if (down && vk && !(g_keys[vk] & 0x80)) {
++        g_button_latch |= (uint8_t)vk;
++        g_button_latch_ms = hle_ticks_ms();
++    }
+     if (vk) g_keys[vk] = down ? (uint8_t)(0x80 | ((g_keys[vk] & 1) ^ 1)) : (uint8_t)(g_keys[vk] & 1);
+     int cx, cy;
+     uint32_t t;
+@@ -2005,14 +2036,27 @@ static void u_KillTimer(void) {
+ 
+ /* the keyboard and the mouse */
+ volatile int hle_lbutton_reads;                 /* how often the game has looked at the left button */
++static uint8_t mouse_key_state(uint32_t vk) {
++    uint8_t k = g_keys[vk];
++    if (vk == 1 || vk == 2 || vk == 4) {
++        uint8_t bit = (uint8_t)vk;
++        if (g_button_latch & bit) {
++            if (hle_ticks_ms() - g_button_latch_ms <= BUTTON_LATCH_MS) k |= 0x80;
++            g_button_latch &= (uint8_t)~bit;
++        }
++    }
++    return k;
++}
+ static void u_GetKeyState(void) {
+-    uint8_t k = g_keys[A32(0) & 0xFF];
+-    if ((A32(0) & 0xFF) == 1) hle_lbutton_reads++;
++    uint32_t vk = A32(0) & 0xFF;
++    uint8_t k = mouse_key_state(vk);
++    if (vk == 1) hle_lbutton_reads++;
+     RET((k & 0x80 ? 0xFF80u : 0u) | (k & 1u), 1);
+ }
+ static void u_GetAsyncKeyState(void) {
+-    if ((A32(0) & 0xFF) == 1) hle_lbutton_reads++;
+-    RET(g_keys[A32(0) & 0xFF] & 0x80 ? 0x8000u : 0u, 1);
++    uint32_t vk = A32(0) & 0xFF;
++    if (vk == 1) hle_lbutton_reads++;
++    RET(mouse_key_state(vk) & 0x80 ? 0x8000u : 0u, 1);
+ }
+ static void u_GetKeyboardState(void) { memcpy(APTR(0), g_keys, 256); RET(1, 1); }
+ static void u_GetCursorPos(void) { if (A32(0)) MEM32(A32(0)) = (uint32_t)g_cursor_x, MEM32(A32(0) + 4) = (uint32_t)g_cursor_y; RET(1, 1); }
 diff --git a/runtime/win32hle/win32hle.h b/runtime/win32hle/win32hle.h
-index da8e5c9..2501b1e 100644
+index da8e5c9..ac1dfdc 100644
 --- a/runtime/win32hle/win32hle.h
 +++ b/runtime/win32hle/win32hle.h
-@@ -293,6 +293,9 @@ int   hle_exe_path(char *out, size_t n);           /* this program's own path (t
+@@ -191,6 +191,7 @@ void     hle_input_raw(int *x, int *y);                                   /* the
+ extern void (*hle_input_relative_hook)(int on);                           /* a game holds the mouse for its movement alone (an exclusive DirectInput mouse) */
+ uint8_t  hle_input_vk(uint32_t vk);                                       /* a key or button's state: bit 7 down */
+ extern void (*hle_input_hook)(void);                                      /* after hle_input_mouse/_key: the state changed */
++extern void (*hle_input_host_hook)(int screen_x, int screen_y);           /* host sync after the cursor moved, before the button byte changes */
+ uint32_t hle_window_at(int screen_x, int screen_y, int *client_x, int *client_y);
+ uint32_t hle_focus_window(void);
+ uint32_t hle_send(uint32_t hwnd, uint32_t msg, uint32_t wParam, uint32_t lParam);   /* SendMessageA */
+@@ -293,6 +294,9 @@ int   hle_exe_path(char *out, size_t n);           /* this program's own path (t
   * The host adds its main image (main_image 1); LoadLibraryA adds DLLs. A
   * NULL module is the main image. */
  int      hle_module_add(const char *guest_path, uint32_t base, uint32_t rsrc_rva, uint32_t rsrc_size, int main_image);
@@ -145,3 +251,130 @@ index da8e5c9..2501b1e 100644
  uint32_t hle_find_resource(uint32_t hmod, uint32_t name, uint32_t type);   /* HRSRC, or 0 */
  uint32_t hle_first_resource(uint32_t hmod, uint32_t type);                /* the first of a type: HRSRC, or 0 */
  /* The main EXE's own icon, from its first icon group: the largest DIB image
+diff --git a/runtime/win32hle/win32hle_selftest.c b/runtime/win32hle/win32hle_selftest.c
+index 62073e9..9c909d5 100644
+--- a/runtime/win32hle/win32hle_selftest.c
++++ b/runtime/win32hle/win32hle_selftest.c
+@@ -16,6 +16,20 @@
+ #include <string.h>
+ #include "win32hle.h"
+ 
++#ifndef WM_MOUSEMOVE
++#define WM_MOUSEMOVE 0x0200u
++#endif
++#ifndef WM_LBUTTONDOWN
++#define WM_LBUTTONDOWN 0x0201u
++#endif
++#ifndef WM_LBUTTONUP
++#define WM_LBUTTONUP 0x0202u
++#endif
++#ifndef WM_RBUTTONDOWN
++#define WM_RBUTTONDOWN 0x0204u
++#define WM_RBUTTONUP 0x0205u
++#endif
++
+ static int fails;
+ static void ok(const char *what, int cond) {
+     if (!cond) { printf("FAIL %s\n", what); fails++; }
+@@ -33,6 +47,7 @@ static void ok(const char *what, int cond) {
+ /* Resolved shim VAs, filled in main() before any guest runs. */
+ static uint32_t VA_HeapAlloc, VA_lstrlenA, VA_GetTickCount;
+ static uint32_t VA_CreateDIBSection, VA_StretchDIBits;
++static uint32_t VA_GetAsyncKeyState;
+ #define VA_ADD 0x00401000u   /* guest_add's dispatch VA (callback target) */
+ 
+ /* host framebuffer the DIB blits land on, and the guest's drawing scratch */
+@@ -109,6 +124,20 @@ static void guest_add(void) {
+     esp += 4 + 8;               /* pop ret addr + 2 args (callee cleans: stdcall) */
+ }
+ 
++/* guest: return GetAsyncKeyState(VK_LBUTTON). */
++static void guest_get_async_lbutton(void) {
++    GUEST_PROLOGUE(0x00402300u);
++    PUSH32(esp, 1);
++    RECOMP_ICALL(VA_GetAsyncKeyState);
++}
++
++static int host_hook_calls, host_hook_saw_rbutton, host_hook_x, host_hook_y;
++static void test_host_input_hook(int x, int y) {
++    host_hook_calls++;
++    host_hook_x = x; host_hook_y = y;
++    if (hle_input_vk(2) & 0x80) host_hook_saw_rbutton = 1;
++}
++
+ /* Dispatch table the host searches (sorted by address). guest_add is reachable
+  * as a callback through hle_call_guest. */
+ const recomp_dispatch_entry_t recomp_dispatch_table[] = {
+@@ -119,15 +148,18 @@ const uint32_t recomp_dispatch_count = 1;
+ int main(void) {
+     win32hle_register(win32hle_kernel32);
+     win32hle_register(win32hle_gdi32);
++    win32hle_register(win32hle_user32);
+     VA_HeapAlloc       = hle_resolve("HeapAlloc");
+     VA_lstrlenA        = hle_resolve("lstrlenA");
+     VA_GetTickCount    = hle_resolve("GetTickCount");
+     VA_CreateDIBSection= hle_resolve("CreateDIBSection");
+     VA_StretchDIBits   = hle_resolve("StretchDIBits");
++    VA_GetAsyncKeyState= hle_resolve("GetAsyncKeyState");
+     ok("HeapAlloc resolves",    VA_HeapAlloc != 0);
+     ok("lstrlenA resolves",     VA_lstrlenA != 0);
+     ok("GetTickCount resolves", VA_GetTickCount != 0);
+     ok("gdi32 resolves",        VA_CreateDIBSection != 0 && VA_StretchDIBits != 0);
++    ok("GetAsyncKeyState resolves", VA_GetAsyncKeyState != 0);
+     ok("unknown import is 0",   hle_resolve("NoSuchApi") == 0);
+     ok("hle_name round-trips",  hle_name(VA_HeapAlloc) && !strcmp(hle_name(VA_HeapAlloc), "HeapAlloc"));
+ 
+@@ -170,12 +202,53 @@ int main(void) {
+             if (g_fb[fy * FB_W + fx] != src_pixel(fx / 2, fy / 2)) blit_ok = 0;
+     ok("StretchDIBits scaled the DIB into the framebuffer", blit_ok);
+ 
++    /* 5a. The host input hook gets the new cursor before the button byte is
++     * published, so a game can sync its own mouse-position variables first. */
++    hle_input_host_hook = test_host_input_hook;
++    hle_input_mouse(WM_RBUTTONDOWN, 20, 30);
++    ok("host input hook sees the cursor before the button",
++       host_hook_calls == 1 && host_hook_x == 20 && host_hook_y == 30 && !host_hook_saw_rbutton);
++    hle_input_mouse(WM_RBUTTONUP, 20, 30);
++    hle_input_host_hook = 0;
++
++    /* 5. A button down/up between two polls is still seen once through
++     * GetAsyncKeyState; a held button stays down across polls. */
++    hle_input_mouse(WM_LBUTTONDOWN, 10, 10);
++    hle_input_mouse(WM_LBUTTONUP, 10, 10);
++    guest_get_async_lbutton();
++    ok("quick mouse click is latched", eax == 0x8000u);
++    guest_get_async_lbutton();
++    ok("latched mouse click clears", eax == 0);
++    hle_input_mouse(WM_LBUTTONDOWN, 10, 10);
++    guest_get_async_lbutton();
++    guest_get_async_lbutton();
++    ok("held mouse button stays down", eax == 0x8000u);
++    hle_input_mouse(WM_LBUTTONUP, 10, 10);
++    guest_get_async_lbutton();
++    ok("released mouse button is up", eax == 0);
++
+     mach_leave();
+ 
+     /* 5. native -> guest: call guest_add(40, 2) through the explicit path. */
+     uint32_t args[2] = { 40, 2 };
+     ok("hle_call_guest ran the callback", hle_call_guest(VA_ADD, 2, args) == 42);
+ 
++    /* Mouse moves coalesce in the queue instead of evicting later messages. */
++    {
++        uint32_t msg, wp, lp;
++        while (hle_msg_pop(&msg, &wp, &lp)) {}
++        for (int i = 0; i < 2000; i++)
++            hle_post_message(0, WM_MOUSEMOVE, 0, ((uint32_t)i << 16) | (uint32_t)i);
++        hle_post_message(0, WM_LBUTTONDOWN, 1, 0x00010001u);
++        int moves = 0, clicks = 0;
++        while (hle_msg_pop(&msg, &wp, &lp)) {
++            if (msg == WM_MOUSEMOVE) moves++;
++            else if (msg == WM_LBUTTONDOWN) clicks++;
++        }
++        ok("mouse moves coalesce in the message queue", moves == 1);
++        ok("a click survives behind a burst of mouse moves", clicks == 1);
++    }
++
+     /* 6. the display modes: the table, and the display's own size in order */
+     int m[HLE_DD_MAX_MODES][2], n0 = hle_dd_modes(0, 0, m), n, at = -1, sorted = 1;
+     ok("the modes reach 4K", m[n0 - 1][0] == 3840 && m[n0 - 1][1] == 2160);

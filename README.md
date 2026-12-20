@@ -206,6 +206,11 @@ language.
 - Profile creation, camera panning, Story game selection and the Story game
   board have been exercised with synthetic input. Actual chess gameplay, piece
   movement, save/load and full keyboard/mouse behavior still need validation.
+  In gameplay, a click that arrives in the same input burst as a cursor move
+  can still be ignored while the board's hovered-unit update catches up; unit
+  selection needs the cursor to rest over the figure briefly. The host now
+  coalesces mouse-move messages and latches short button presses, but the
+  hover timing still needs a proper fix.
 - Language selection is a host option; the extraction manifest records the
   language, but there is no launcher yet that passes it automatically.
 - The Linux host target has not been built.

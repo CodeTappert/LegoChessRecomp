@@ -25,6 +25,9 @@
 #include "renderer_gl.h"
 #include "win32hle.h"
 
+extern void hle_extra_dump_board(void);
+extern void avi_host_set_media_skip(int enabled);
+
 #ifndef GL_CLAMP_TO_EDGE
 #define GL_CLAMP_TO_EDGE 0x812F
 #endif
@@ -995,6 +998,16 @@ static void auto_run_click_script(void) {
             fprintf(stderr, "[auto] script wait %d (frame %u)\n", a,
                     (unsigned)g_frame_number);
             SDL_Delay((Uint32)a);
+        } else if (!strcmp(command, "board")) {
+            hle_extra_dump_board();
+        } else if (!strcmp(command, "media")) {
+            if (sscanf(p, "%*23s %d", &a) != 1) {
+                fprintf(stderr, "[auto] script line %d: bad media\n", line_no);
+                continue;
+            }
+            avi_host_set_media_skip(a);
+            fprintf(stderr, "[auto] script media skip %s (frame %u)\n",
+                    a ? "on" : "off", (unsigned)g_frame_number);
         } else if (!strcmp(command, "move")) {
             if (sscanf(p, "%*23s %d %d", &a, &b) != 2) {
                 fprintf(stderr, "[auto] script line %d: bad move\n", line_no);
@@ -1221,9 +1234,14 @@ static void gl_draw_movie_frame(uint32_t context, uint32_t dib_va,
     int height, topdown;
     uint16_t bitcount;
     uint32_t compression;
+    uint32_t stride;
+    int bytes_per_pixel;
     int32_t left, top, right, bottom;
     const uint8_t *pixels;
+    const uint8_t *upload_pixels;
     static GLuint movie_texture;
+    static uint8_t *rgba_scratch;
+    static size_t rgba_scratch_capacity;
     static int movie_trace_count;
     static int warned_format;
     GLboolean depth_was, blend_was, cull_was, texture_was;
@@ -1245,7 +1263,8 @@ static void gl_draw_movie_frame(uint32_t context, uint32_t dib_va,
     (void)context;
 
     if (width <= 0 || height_stored == 0 || bi_size < 40 ||
-        bitcount != 32 || compression != 0) {
+        (bitcount != 32 && bitcount != 24 && bitcount != 16) ||
+        compression != 0) {
         if (!warned_format++) {
             fprintf(stderr,
                     "[gl] unsupported movie DIB: %dx%d bitcount=%u compression=%u "
@@ -1260,13 +1279,58 @@ static void gl_draw_movie_frame(uint32_t context, uint32_t dib_va,
     topdown = height_stored < 0;
     pixels = (const uint8_t *)hle_ptr(dib_va + bi_size);
     if (!pixels) return;
+    bytes_per_pixel = bitcount == 16 ? 2 : bitcount == 24 ? 3 : 4;
+    stride = ((uint32_t)width * (uint32_t)bytes_per_pixel + 3u) & ~3u;
+    if (bitcount == 16 || bitcount == 24) {
+        size_t need = (size_t)width * (size_t)height * 4u;
+        int x, y;
+        if (need > rgba_scratch_capacity) {
+            uint8_t *grown = (uint8_t *)realloc(rgba_scratch, need);
+            if (!grown) return;
+            rgba_scratch = grown;
+            rgba_scratch_capacity = need;
+        }
+        if (bitcount == 16) {
+            for (y = 0; y < height; ++y) {
+                const uint8_t *src = pixels + (size_t)y * stride;
+                uint8_t *dst = rgba_scratch + (size_t)y * (size_t)width * 4u;
+                for (x = 0; x < width; ++x) {
+                    uint16_t v = (uint16_t)(src[x * 2] |
+                                            ((uint16_t)src[x * 2 + 1] << 8));
+                    uint8_t r = (uint8_t)((v >> 10) & 0x1Fu);
+                    uint8_t g = (uint8_t)((v >> 5) & 0x1Fu);
+                    uint8_t b = (uint8_t)(v & 0x1Fu);
+                    dst[x * 4 + 0] = (uint8_t)((b << 3) | (b >> 2));
+                    dst[x * 4 + 1] = (uint8_t)((g << 3) | (g >> 2));
+                    dst[x * 4 + 2] = (uint8_t)((r << 3) | (r >> 2));
+                    dst[x * 4 + 3] = 255;
+                }
+            }
+        } else {
+            for (y = 0; y < height; ++y) {
+                const uint8_t *src = pixels + (size_t)y * stride;
+                uint8_t *dst = rgba_scratch + (size_t)y * (size_t)width * 4u;
+                for (x = 0; x < width; ++x) {
+                    dst[x * 4 + 0] = src[x * 3 + 0];
+                    dst[x * 4 + 1] = src[x * 3 + 1];
+                    dst[x * 4 + 2] = src[x * 3 + 2];
+                    dst[x * 4 + 3] = 255;
+                }
+            }
+        }
+        upload_pixels = rgba_scratch;
+    } else {
+        upload_pixels = pixels;
+    }
 
     if (movie_trace() && (movie_trace_count < 3 ||
                           (movie_trace_count % 120) == 0)) {
         fprintf(stderr,
-                "[gl] movie draw: %dx%d topdown=%d rect=%d,%d-%d,%d frame=%u\n",
-                (int)width, height, topdown, (int)left, (int)top,
-                (int)right, (int)bottom, (unsigned)g_frame_number);
+                "[gl] movie draw: %dx%d bits=%u topdown=%d stride=%u "
+                "rect=%d,%d-%d,%d frame=%u\n",
+                (int)width, height, (unsigned)bitcount, topdown,
+                (unsigned)stride, (int)left, (int)top, (int)right,
+                (int)bottom, (unsigned)g_frame_number);
     }
     ++movie_trace_count;
 
@@ -1288,7 +1352,7 @@ static void gl_draw_movie_frame(uint32_t context, uint32_t dib_va,
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_BGRA,
-                 GL_UNSIGNED_BYTE, pixels);
+                 GL_UNSIGNED_BYTE, upload_pixels);
 
     gl_update_view();
     glDisable(GL_DEPTH_TEST);

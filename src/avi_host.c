@@ -7,9 +7,14 @@
  * handed to the KLib movie draw slot, which presents them.
  *
  * This file owns the guest-visible AVIFile handles and the FFmpeg decoding.
- * Video frames are produced on demand in a 32-bit BI_RGB packed DIB (top-down),
- * and audio is normalized to 16-bit interleaved PCM so the engine's DirectSound
- * movie buffer has one consistent format for every AVI.
+ * Video frames are produced on demand in the packed DIB format requested by the
+ * engine through AVIStreamGetFrameOpen (the retail executables request 16-bit
+ * RGB555 for movies and 24-bit BGR for advisors, with a 32-bit BGRA fallback),
+ * bottom-up unless a negative wanted height requests top-down. RGB555 sources
+ * converted to 24/32-bit frames use the original shift-only 5-to-8-bit
+ * expansion so the engine's advisor chromakey value 0x00808090 matches. Audio
+ * is normalized to 16-bit interleaved PCM so the engine's DirectSound movie
+ * buffer has one consistent format for every AVI.
  */
 
 #define _GNU_SOURCE
@@ -29,6 +34,8 @@
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/avutil.h>
+#include <libavutil/pixfmt.h>
+#include <libavutil/pixdesc.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
 #include <libavutil/mathematics.h>
@@ -172,6 +179,9 @@ typedef struct avi_getter {
     uint8_t *dib;
     uint32_t dib_va;
     uint32_t dib_capacity;
+    uint32_t dib_stride;
+    uint16_t dib_bitcount;
+    int dib_topdown;
     avi_media media;
     AVCodecContext *dec;
     AVFrame *frame;
@@ -187,6 +197,19 @@ _Static_assert(sizeof(avi_wave_format) == 18, "WAVEFORMATEX layout");
 static avi_file *g_files;
 static avi_stream *g_streams;
 static avi_getter *g_getters;
+
+static int g_media_skip_override = -1;
+
+void avi_host_set_media_skip(int enabled) {
+    g_media_skip_override = enabled ? 1 : 0;
+}
+
+static int media_skip(void) {
+    const char *v;
+    if (g_media_skip_override >= 0) return g_media_skip_override;
+    v = getenv("LEGOCHESS_MEDIA_SKIP");
+    return v && *v && strcmp(v, "0") != 0;
+}
 
 static int media_trace(void) {
     static int value = -1;
@@ -668,7 +691,7 @@ uint32_t avi_hle_file_open(uint32_t ppfile, uint32_t path, uint32_t mode,
     }
     guest_path = (const char *)hle_ptr(path);
     if (!ppfile || !guest_path) return AVIERR_FILECANTOPEN;
-    if (getenv("LEGOCHESS_MEDIA_SKIP")) {
+    if (media_skip()) {
         if (media_trace())
             fprintf(stderr, "[avi] LEGOCHESS_MEDIA_SKIP: skipping \"%s\"\n",
                     guest_path);
@@ -998,14 +1021,15 @@ uint32_t avi_hle_stream_read_format(uint32_t handle, int32_t position,
         memcpy(dst, &wf, sizeof wf);
     } else {
         avi_bitmap_info_header bi;
+        uint32_t stride = (meta->width * 2u + 3u) & ~3u;
         memset(&bi, 0, sizeof bi);
         bi.biSize = (uint32_t)sizeof bi;
         bi.biWidth = (int32_t)meta->width;
-        bi.biHeight = -(int32_t)meta->height;
+        bi.biHeight = (int32_t)meta->height;
         bi.biPlanes = 1;
-        bi.biBitCount = 32;
+        bi.biBitCount = 16;
         bi.biCompression = 0; /* BI_RGB */
-        bi.biSizeImage = meta->width * meta->height * 4u;
+        bi.biSizeImage = stride * meta->height;
         memcpy(dst, &bi, sizeof bi);
     }
     *(uint32_t *)hle_ptr(cb_format) = required;
@@ -1062,14 +1086,29 @@ uint32_t avi_hle_stream_read(uint32_t handle, int32_t start, int32_t length,
 
 static int getter_ensure_dib(avi_getter *g, uint32_t width, uint32_t height) {
     uint64_t needed;
+    uint32_t stride, bytes_per_pixel;
     uint8_t *dib;
     avi_bitmap_info_header *bi;
 
     if (!width || !height || width > 8192 || height > 8192) return 0;
+    if (g->dib_bitcount != 16 && g->dib_bitcount != 24 &&
+        g->dib_bitcount != 32) return 0;
+    bytes_per_pixel = g->dib_bitcount == 16 ? 2u :
+                      g->dib_bitcount == 24 ? 3u : 4u;
+    stride = (width * bytes_per_pixel + 3u) & ~3u;
     needed = (uint64_t)sizeof(avi_bitmap_info_header) +
-             (uint64_t)width * height * 4u;
+             (uint64_t)stride * height;
     if (needed > 0x7FFFFFFFu) return 0;
-    if (g->dib && g->dib_capacity >= (uint32_t)needed) return 1;
+    if (g->dib && g->dib_capacity >= (uint32_t)needed) {
+        bi = (avi_bitmap_info_header *)g->dib;
+        bi->biWidth = (int32_t)width;
+        bi->biHeight = g->dib_topdown ? -(int32_t)height : (int32_t)height;
+        bi->biBitCount = g->dib_bitcount;
+        bi->biCompression = 0;
+        bi->biSizeImage = stride * height;
+        g->dib_stride = stride;
+        return 1;
+    }
     if (g->dib) {
         hle_free(g->dib);
         g->dib = NULL;
@@ -1085,28 +1124,45 @@ static int getter_ensure_dib(avi_getter *g, uint32_t width, uint32_t height) {
     memset(bi, 0, sizeof *bi);
     bi->biSize = (uint32_t)sizeof *bi;
     bi->biWidth = (int32_t)width;
-    bi->biHeight = -(int32_t)height;
+    bi->biHeight = g->dib_topdown ? -(int32_t)height : (int32_t)height;
     bi->biPlanes = 1;
-    bi->biBitCount = 32;
+    bi->biBitCount = g->dib_bitcount;
     bi->biCompression = 0;
-    bi->biSizeImage = width * height * 4u;
+    bi->biSizeImage = stride * height;
+    g->dib_stride = stride;
     return 1;
+}
+
+static int rgb555_source_format(enum AVPixelFormat format) {
+    return format == AV_PIX_FMT_RGB555LE || format == AV_PIX_FMT_RGB555BE ||
+           format == AV_PIX_FMT_BGR555LE || format == AV_PIX_FMT_BGR555BE;
 }
 
 static int getter_convert(avi_getter *g) {
     AVFrame *frame = g->frame;
-    uint32_t width, height;
+    uint32_t width = g->width, height = g->height;
+    uint32_t src_width, src_height;
+    enum AVPixelFormat target_format;
     struct SwsContext *sws;
     uint8_t *dst_data[4];
     int dst_linesize[4];
+    static int format_logged;
 
     if (!frame) return 0;
-    width = (uint32_t)frame->width;
-    height = (uint32_t)frame->height;
+    src_width = (uint32_t)frame->width;
+    src_height = (uint32_t)frame->height;
+    if (media_trace() && !format_logged) {
+        format_logged = 1;
+        fprintf(stderr, "[avi] first frame format %d (%s)\n",
+                (int)frame->format,
+                av_get_pix_fmt_name((enum AVPixelFormat)frame->format));
+    }
     if (!getter_ensure_dib(g, width, height)) return 0;
-    sws = sws_getCachedContext(g->sws, (int)width, (int)height,
+    target_format = g->dib_bitcount == 16 ? AV_PIX_FMT_RGB555LE :
+                    g->dib_bitcount == 24 ? AV_PIX_FMT_BGR24 : AV_PIX_FMT_BGRA;
+    sws = sws_getCachedContext(g->sws, (int)src_width, (int)src_height,
                                (enum AVPixelFormat)frame->format,
-                               (int)width, (int)height, AV_PIX_FMT_BGRA,
+                               (int)width, (int)height, target_format,
                                SWS_BILINEAR, NULL, NULL, NULL);
     if (!sws) return 0;
     g->sws = sws;
@@ -1114,12 +1170,45 @@ static int getter_convert(avi_getter *g) {
     dst_data[1] = NULL;
     dst_data[2] = NULL;
     dst_data[3] = NULL;
-    dst_linesize[0] = (int)(width * 4u);
+    dst_linesize[0] = (int)g->dib_stride;
     dst_linesize[1] = 0;
     dst_linesize[2] = 0;
     dst_linesize[3] = 0;
     sws_scale(sws, (const uint8_t * const *)frame->data, frame->linesize, 0,
-              (int)height, dst_data, dst_linesize);
+              (int)src_height, dst_data, dst_linesize);
+    /* The engine keys 24-bit advisor frames against 0x00808090. Its original
+     * RGB555-to-24-bit decoder zero-extended each 5-bit channel (v << 3), while
+     * swscale replicates the high bits (e.g. 0x84 for 5-bit 16), which breaks
+     * the key. Quantize the converted channels back to the original 5-bit grid. */
+    if (g->dib_bitcount >= 24 && rgb555_source_format((enum AVPixelFormat)frame->format)) {
+        uint8_t *base = g->dib + sizeof(avi_bitmap_info_header);
+        uint32_t pixel_bytes = g->dib_bitcount / 8u;
+        uint32_t y;
+        for (y = 0; y < height; ++y) {
+            uint8_t *row = base + (size_t)y * g->dib_stride;
+            uint32_t x;
+            for (x = 0; x < width; ++x) {
+                uint8_t *pixel = row + (size_t)x * pixel_bytes;
+                pixel[0] &= 0xF8u;
+                pixel[1] &= 0xF8u;
+                pixel[2] &= 0xF8u;
+            }
+        }
+    }
+    if (!g->dib_topdown) {
+        uint8_t *base = g->dib + sizeof(avi_bitmap_info_header);
+        uint32_t y;
+        for (y = 0; y < height / 2u; ++y) {
+            uint8_t *a = base + (size_t)y * g->dib_stride;
+            uint8_t *b = base + (size_t)(height - 1u - y) * g->dib_stride;
+            uint32_t x;
+            for (x = 0; x < g->dib_stride; ++x) {
+                uint8_t t = a[x];
+                a[x] = b[x];
+                b[x] = t;
+            }
+        }
+    }
     return 1;
 }
 
@@ -1225,18 +1314,43 @@ static int getter_decode_next(avi_getter *g) {
 uint32_t avi_hle_stream_get_frame_open(uint32_t handle, uint32_t wanted) {
     avi_stream *s = stream_find(handle);
     avi_getter *g;
-    (void)wanted;
+    avi_stream_meta *meta;
+    const avi_bitmap_info_header *wanted_bi = NULL;
+    uint32_t req_width, req_height;
+    uint16_t requested_bits = 32;
+    int requested_topdown = 0;
     if (!s) return 0;
     if (s->file->streams[s->index].kind != 0) return 0;
+    meta = &s->file->streams[s->index];
+    req_width = meta->width;
+    req_height = meta->height;
+    if (wanted) {
+        wanted_bi = (const avi_bitmap_info_header *)hle_ptr(wanted);
+        if (wanted_bi && wanted_bi->biSize >= sizeof *wanted_bi) {
+            int32_t wanted_height = wanted_bi->biHeight;
+            if (wanted_bi->biWidth > 0) req_width = (uint32_t)wanted_bi->biWidth;
+            if (wanted_height != 0) {
+                if (wanted_height < 0) wanted_height = -wanted_height;
+                req_height = (uint32_t)wanted_height;
+                requested_topdown = wanted_bi->biHeight < 0;
+            }
+            if (wanted_bi->biCompression == 0 &&
+                (wanted_bi->biBitCount == 16 || wanted_bi->biBitCount == 24 ||
+                 wanted_bi->biBitCount == 32))
+                requested_bits = wanted_bi->biBitCount;
+        }
+    }
     g = (avi_getter *)hle_alloc((uint32_t)sizeof *g);
     if (!g) return 0;
     memset(g, 0, sizeof *g);
     g->magic = AVI_MAGIC_GETTER;
     g->stream = s;
-    g->ff_index = s->file->streams[s->index].ff_index;
-    g->width = s->file->streams[s->index].width;
-    g->height = s->file->streams[s->index].height;
-    g->frame_count = s->file->streams[s->index].frame_count;
+    g->ff_index = meta->ff_index;
+    g->width = req_width;
+    g->height = req_height;
+    g->dib_bitcount = requested_bits;
+    g->dib_topdown = requested_topdown;
+    g->frame_count = meta->frame_count;
     g->host_path = dup_string(s->file->host_path);
     g->next_index = 0;
     g->last_index = -1;
@@ -1251,6 +1365,21 @@ uint32_t avi_hle_stream_get_frame_open(uint32_t handle, uint32_t wanted) {
     if (!getter_open_media(g)) {
         getter_destroy(g);
         return 0;
+    }
+    if (media_trace()) {
+        if (wanted_bi && wanted_bi->biSize >= sizeof *wanted_bi) {
+            fprintf(stderr,
+                    "[avi] getter wanted: size=%u w=%d h=%d planes=%u bits=%u "
+                    "comp=0x%X\n",
+                    (unsigned)wanted_bi->biSize, (int)wanted_bi->biWidth,
+                    (int)wanted_bi->biHeight, (unsigned)wanted_bi->biPlanes,
+                    (unsigned)wanted_bi->biBitCount,
+                    (unsigned)wanted_bi->biCompression);
+        }
+        fprintf(stderr, "[avi] getter format: wanted=%08X -> %ux%u %u-bit %s\n",
+                (unsigned)wanted, (unsigned)g->width, (unsigned)g->height,
+                (unsigned)g->dib_bitcount,
+                g->dib_topdown ? "top-down" : "bottom-up");
     }
     return hle_va(g);
 }
@@ -1315,6 +1444,7 @@ void avi_hle_exit(void) {
 
 void avi_hle_init(void) {}
 void avi_hle_exit(void) {}
+void avi_host_set_media_skip(int enabled) { (void)enabled; }
 
 static void avi_no_ffmpeg(void) {
     static int said;

@@ -118,25 +118,36 @@ with `AVIFileOpenA`, enumerates streams through `AVIFileInfoA`,
 `AVIFileGetStream` and `AVIStreamInfoA`, reads the audio format and PCM through
 `AVIStreamReadFormat` and `AVIStreamRead`, and obtains decompressed video frames
 through `AVIStreamGetFrameOpen` and `AVIStreamGetFrame`. `AVIStreamGetFrame`
-returns a packed DIB. The player hands `(movie context, packed DIB, destination
-RECT)` to KLib driver slot `0x8C`; the retail software driver backs that slot
-with `DrawDibDraw`.
+returns a packed DIB. There are two consumers:
+
+- The full-screen movie player requests a 16-bit BI_RGB RGB555 DIB and hands
+  `(movie context, packed DIB, destination RECT)` to KLib driver slot `0x8C`;
+  the retail software driver backs that slot with `DrawDibDraw`.
+- The advisor portraits request a 24-bit BI_RGB BGR DIB, convert each frame into
+  an ARGB4444 texture, and draw it as a 2D quad with blending. Their conversion
+  code color-keys pixels equal to `0x00808090` (the RGB555 `0xC212` background
+  expanded by plain left shifts).
 
 The host implements this subset in `src/avi_host.c` and `src/hle_extra.c`.
-FFmpeg opens the AVI through a custom AVIO context, decodes the video stream to a
-top-down 32-bit BI_RGB DIB (the game uses Indeo 5 and MS Video 1), and decodes
-audio to 16-bit PCM, normalizing 8-bit PCM up to 16-bit. The audio track is
-decoded once when the file opens and is then served by `AVIStreamRead` in
-sample-frame units, matching the engine's per-video-frame consumption. Video
-frames are decoded on demand; sequential requests continue the decoder, while a
-backward request reopens it. A getter retains its last frame for repeated
-requests.
+FFmpeg opens the AVI through a custom AVIO context, decodes the video stream to
+the packed DIB format requested by `AVIStreamGetFrameOpen` (16-bit RGB555 for
+full-screen movies, 24-bit BGR for advisors, with a 32-bit BGRA fallback), and
+decodes audio to 16-bit PCM, normalizing 8-bit PCM up to 16-bit. Frames are
+bottom-up unless a negative wanted height requests top-down. RGB555 sources
+converted to 24/32-bit frames use the original shift-only 5-to-8-bit expansion
+instead of swscale's replicated conversion, preserving the engine's
+`0x00808090` chromakey. The audio track is decoded once when the file opens and
+is then served by `AVIStreamRead` in sample-frame units, matching the engine's
+per-video-frame consumption. Video frames are decoded on demand; sequential
+requests continue the decoder, while a backward request reopens it. A getter
+retains its last frame for repeated requests.
 
-The KLib slot `0x8C` implementation in `src/renderer_gl.c` uploads the DIB to an
-OpenGL texture and draws it at the destination RECT. It disables depth testing
-and blending, does not clear the rest of the frame, and restores the GL state.
-The movie loop then calls slot `0x20` to present the frame, so the engine's black
-bars and any underlying game scene remain under the rectangle.
+The KLib slot `0x8C` implementation in `src/renderer_gl.c` uploads a 16/24/32-bit
+packed DIB to an OpenGL texture and draws it at the destination RECT. It
+disables depth testing and blending, does not clear the rest of the frame, and
+restores the GL state. The movie loop then calls slot `0x20` to present the
+frame, so the engine's black bars and any underlying game scene remain under the
+rectangle.
 
 FFmpeg is optional at build time. On Windows, pass
 `-DLEGOCHESS_FFMPEG_ROOT=<prefix>`; the post-build step copies the five runtime
@@ -149,11 +160,21 @@ movie-less build even if the libraries are available.
 Verified: the 2.06B host played the startup `lmi.avi` (320x240, 280 frames),
 `krisalis.avi` (320x240, 38 frames) and `intro.avi` (320x200, 499 frames) in
 order; `intro.avi` is letterboxed at `0,40-640,440` and the other two fill the
-screen. The English and German 1.0 base hosts decoded and drew their `lmi.avi`.
-A temporary swap of an advisor MS Video 1/CRAM clip for `lmi.avi` decoded 128x128
-frames with no audio stream. On Linux, the 2.06B host rendered startup movie frames under
-Xvfb with FFmpeg 6.1.1. A host-audio capture during the Windows intro was
-non-silent, confirming the movie soundtrack reaches the output mix.
+screen. The English and German 1.0 base hosts also rendered the startup movies
+with the requested 16-bit DIBs. On Linux, the 2.06B host rendered startup movie
+frames under Xvfb with FFmpeg 6.1.1. A host-audio capture during the Windows
+intro was non-silent, confirming the movie soundtrack reaches the output mix.
+
+Live 128x128 advisor overlays (MS Video 1/CRAM, 24-bit BGR requested) were
+validated in Quick Play on Windows for the English, German and Italian 1.0 base
+hosts and the 2.06B update.
+The host initially returned 32-bit frames, then 24-bit frames with swscale's
+replicated RGB555 expansion; both left a gray rectangle because the engine's
+conversion compares against `0x00808090`. With the shift-only expansion the
+gray video backgrounds are keyed out and the board's blue/red portrait
+backdrops show through. This keying happens in the game's 24-bit conversion;
+the KLib chromakey state bit noted under the native renderer remains
+unimplemented for other effects.
 
 ## Linux host
 
@@ -180,7 +201,7 @@ SDL2_ttf 2.20.2, FFmpeg 6.1.1 and Mesa 24.0.9 llvmpipe under Xvfb:
 
 The only Linux-specific host fix needed so far was changing the renderer's
 debug screenshot/dump paths from `\` to `/`. Full Linux gameplay and packaged
-distribution still need work; story/advisor AVI overlays during live gameplay
+distribution still need work; Story cutscene AVI overlays during live gameplay
 have not yet been exercised on either platform.
 
 ## Native renderer
@@ -262,10 +283,11 @@ New port-side improvements should be added to this config/CLI toggle surface.
 used only when neither a config key nor a CLI option sets the value.
 `LEGOCHESS_CLICK_ASSIST_TRACE=1` logs engine-specific click-assist decisions.
 The developer input harness also accepts `LEGOCHESS_GL_CLICK_SCRIPT=<file>`,
-which executes `wait`, `move`, `click` and `clicknow` commands (640x480 game
-coordinates) through SDL event injection. It runs after the auto-profile flow
-when `LEGOCHESS_GL_AUTO_PROFILE=1`, otherwise after
-`LEGOCHESS_GL_CLICK_SCRIPT_START_MS` (default 6000 ms).
+which executes `wait`, `board`, `media`, `move`, `click` and `clicknow` commands
+(640x480 game coordinates) through SDL event injection. `board` dumps
+engine-specific board state and `media 0`/`media 1` toggles runtime AVI skipping.
+It runs after the auto-profile flow when `LEGOCHESS_GL_AUTO_PROFILE=1`, otherwise
+after `LEGOCHESS_GL_CLICK_SCRIPT_START_MS` (default 6000 ms).
 
 ## Bring-up findings
 
@@ -324,11 +346,13 @@ when `LEGOCHESS_GL_AUTO_PROFILE=1`, otherwise after
   default, with an optional native WinMM backend; see [MIDI music](#midi-music).
   The update and all three 1.0 base hosts streamed music on Windows, and the
   update host streamed it under Linux/Xvfb.
-- **AVI:** the engine's AVIFile/AVIStream movie path is implemented on FFmpeg and
-  movie frames are drawn through KLib slot `0x8C`; see
-  [AVI movies](#avi-movies). The startup intro sequence, a swapped-in advisor
-  CRAM clip and movie audio were validated. Story/advisor overlay playback during
-  live gameplay still needs end-to-end validation.
+- **AVI:** the engine's AVIFile/AVIStream movie path is implemented on FFmpeg.
+  Full-screen movie frames are drawn through KLib slot `0x8C`; advisor frames
+  are converted by the engine into ARGB4444 textures; see
+  [AVI movies](#avi-movies). The startup intro sequence, live Quick Play advisor
+  overlays (including their 24-bit chromakey path) and movie audio were
+  validated. Story cutscene overlay playback during live gameplay still needs
+  end-to-end validation.
 - **Input/timers:** the DirectInput HLE and `timeGetSystemTime` shim are enough
   for the tested profile creation, camera panning, Story game map/board and
   Quick Play match navigation with synthetic input. The game's hardware mouse
@@ -406,8 +430,8 @@ integration runs described above rather than a data-independent CTest.
    retired.
 2. **Audio/video:** MIDI music is implemented through the portable software
    synth, AVI movie playback is implemented on FFmpeg, and MS ADPCM sound
-   decoding is complete. Validate story/advisor movie overlays and audio during
-   live gameplay, and package the FFmpeg runtime libraries with the Windows host.
+   decoding is complete. Validate Story cutscene overlays and audio during live
+   gameplay, and package the FFmpeg runtime libraries with the Windows host.
 3. **Executable/update/localization support:** the English, German and Italian
    1.0 base executables and the 2.06B international update are supported in
    separate hosts; validate localized/mixed data/executable combinations and

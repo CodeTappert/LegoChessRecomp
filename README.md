@@ -56,14 +56,18 @@ generated code live in ignored `game/` and `work/` directories.
   default.
 - **AVI movies play through FFmpeg:** the game's AVIFile/AVIStream playback path
   is implemented on FFmpeg. It decodes the Indeo 5 and MS Video 1 clips used by
-  the intro, story and advisor AVIs into packed DIB frames for the engine, and
-  normalizes PCM audio to 16-bit for the engine's movie sound path. The update
-  host played the complete startup `lmi.avi` → `krisalis.avi` → `intro.avi`
-  sequence and a swapped-in advisor CRAM clip; the English base and localized
-  German base hosts decoded their `lmi.avi` intros; the Linux host rendered movie
-  frames under Xvfb. A captured host-audio mix confirmed the movie soundtrack is
-  played. FFmpeg is an optional build dependency; without it the host still
-  builds and skips AVI movies.
+  the intro, story and advisor AVIs and honors the packed DIB formats the engine
+  requests: 16-bit RGB555 for full-screen movies and 24-bit BGR for the advisor
+  portraits. RGB555 frames use the original shift-only 5→8-bit expansion so the
+  engine's `0x00808090` chromakey still matches. The update host played the
+  complete startup `lmi.avi` → `krisalis.avi` → `intro.avi` sequence; the
+  English and German base hosts and the Linux 2.06B host rendered startup movie
+  frames with the 16-bit path. Live Quick Play advisor overlays now composite
+  correctly on Windows for the English, German and Italian 1.0 base hosts and
+  the 2.06B update, with the gray video backgrounds keyed out.
+  A captured host-audio mix confirmed the movie soundtrack is played. FFmpeg is
+  an optional build dependency; without it the host still builds and skips AVI
+  movies.
 - **Click assist covers all engines:** the optional piece-body selection assist
   is injected into the 2.06B and all three 1.0 base lifts. It redirects an
   empty-tile torso click to the frontmost friendly piece in the same file within
@@ -71,7 +75,7 @@ generated code live in ignored `game/` and `work/` directories.
   clicks validated the redirect and piece selection on Windows for 2.06B and all
   three base engines, and on the English base host under Linux/Xvfb. The host
   default stays off; the sample launcher config enables it.
-- **Still in progress:** end-to-end validation of story/advisor movie playback
+- **Still in progress:** end-to-end validation of Story cutscene movie playback
   during live gameplay, full chess gameplay and save/load validation, improved
   destination-square click handling, and a console-less release build remain.
   Port-side improvements are exposed through launcher/config toggles; the
@@ -455,10 +459,11 @@ opens fail so the startup movies are skipped; `LEGOCHESS_GL_AUTO_MOVIE_WAIT_MS`
 adjusts how long the auto-profile harness waits for the startup AVI sequence
 before injecting input; `LEGOCHESS_CLICK_ASSIST_TRACE=1` logs each click-assist
 decision and the engine-specific board state; and
-`LEGOCHESS_GL_CLICK_SCRIPT=<file>` runs a developer wait/click/clicknow/move
-script (coordinates in the 640x480 game space) through SDL input injection. With
-`LEGOCHESS_GL_AUTO_PROFILE=1` the script starts after the auto profile flow
-enters the room; otherwise it starts after
+`LEGOCHESS_GL_CLICK_SCRIPT=<file>` runs a developer wait/board/media/move/click/
+clicknow script (coordinates in the 640x480 game space) through SDL input
+injection; `board` dumps engine-specific board state and `media 0`/`media 1`
+turns runtime AVI skipping off/on. With `LEGOCHESS_GL_AUTO_PROFILE=1` the script
+starts after the auto profile flow enters the room; otherwise it starts after
 `LEGOCHESS_GL_CLICK_SCRIPT_START_MS` (default 6000 ms). The board/UI global
 fields in the generic `--clicklog` stream are the 2.06B addresses; use
 `LEGOCHESS_CLICK_ASSIST_TRACE` for engine-specific board state on base hosts.
@@ -472,9 +477,10 @@ fields in the generic `--clicklog` stream are the 2.06B addresses; use
 - MS ADPCM decoding is implemented for the game's mono and stereo WAVs and
   matches Windows ACM's PCM output. MIDI music is implemented through the
   portable software synth (native WinMM optional), and AVI movie playback is
-  implemented on FFmpeg. The startup intro sequence, an advisor CRAM swap and
-  movie audio were validated; story/advisor movie playback during live gameplay
-  still needs end-to-end validation.
+  implemented on FFmpeg. The startup intro sequence, live Quick Play advisor
+  overlays (including their 24-bit chromakey path) and movie audio were
+  validated; Story cutscene playback during live gameplay still needs
+  end-to-end validation.
 - Profile creation, camera panning, Story game selection and the Story game
   board have been exercised with synthetic input, and a Quick Play match has
   been entered and played with injected clicks. Piece movement, save/load and

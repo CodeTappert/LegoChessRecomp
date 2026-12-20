@@ -7,6 +7,7 @@
  * addresses in the recomp guest arena. */
 void avi_hle_init(void);
 void avi_hle_exit(void);
+void avi_host_set_media_skip(int enabled);
 uint32_t avi_hle_file_open(uint32_t ppfile, uint32_t path, uint32_t mode,
                           uint32_t handler);
 uint32_t avi_hle_file_release(uint32_t file);

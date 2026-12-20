@@ -123,6 +123,25 @@ int click_assist(void) {
     return 0;
 }
 
+/* Developer test aid: dump the engine-specific board state. */
+void hle_extra_dump_board(void) {
+    const click_board_layout *layout = click_assist_layout();
+    if (!layout) {
+        fprintf(stderr, "[click-assist] board dump: no engine layout\n");
+        return;
+    }
+    fprintf(stderr, "[click-assist] board engine=%08X selected=%08X piece=%08X "
+            "row=%u col=%u index=%u\n", g_engine_entry,
+            MEM32(layout->selected), MEM32(layout->piece),
+            MEM32(layout->row), MEM32(layout->col), MEM32(layout->index));
+    for (int r = 0; r < 8; ++r) {
+        fprintf(stderr, "[click-assist] row %d:", r);
+        for (int c = 0; c < 8; ++c)
+            fprintf(stderr, " %02X", MEM8(layout->board + r * 8 + c));
+        fprintf(stderr, "\n");
+    }
+}
+
 /* BOOL GetClipCursor(LPRECT lpRect) */
 static void x_GetClipCursor(void) {
     uint32_t rect = A32(0);

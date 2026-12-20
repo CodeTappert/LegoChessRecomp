@@ -22,6 +22,28 @@ index 82e1a98..0adb55c 100644
  #else
  #define RECOMP_SHARED_DATA __attribute__((weak))
  #endif
+diff --git a/runtime/win32hle/guest_mem.c b/runtime/win32hle/guest_mem.c
+index bdab067..bbdd3f2 100644
+--- a/runtime/win32hle/guest_mem.c
++++ b/runtime/win32hle/guest_mem.c
+@@ -378,7 +378,16 @@ void *hle_heap_realloc(void *u, uint32_t n, int zero) {
+ /* ================================================================ both */
+ 
+ int hle_heap_ok(const void *u) {
+-    return u && ((const uint32_t *)((const uint8_t *)u - HDR))[1] == MAGIC;
++    if (!u) return 0;
++#ifndef HLE_FLAT
++    {
++        uintptr_t hdr = (uintptr_t)u - HDR;
++        uintptr_t base = (uintptr_t)g_mem_base;
++        if (hdr < base || hdr + HDR > base + SPAN) return 0;
++        if (!hle_vm_readable((uint32_t)(hdr - base), HDR)) return 0;
++    }
++#endif
++    return ((const uint32_t *)((const uint8_t *)u - HDR))[1] == MAGIC;
+ }
+ uint32_t hle_heap_size(const void *u) {
+     return hle_heap_ok(u) ? ((const uint32_t *)((const uint8_t *)u - HDR))[0] : 0;
 diff --git a/runtime/win32hle/module.c b/runtime/win32hle/module.c
 index b4bd7b8..8e9f8ce 100644
 --- a/runtime/win32hle/module.c

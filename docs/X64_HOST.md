@@ -12,10 +12,9 @@ the engine's OpenGL plugin probe succeeds and every render driver slot is served
 by the native OpenGL backend. No retail DirectDraw/Direct3D/Glide/software
 renderer plugin is installed or loaded in the supported setup.
 
-The English 1.0 base executable also boots and renders in a separate host build
-(entry `0x004678C0`, 2,523 lifted functions); see
-[English 1.0 base host](#english-10-base-host). The German and Italian 1.0 base
-executables are not lifted yet.
+The English, German and Italian 1.0 base executables also boot and render in
+separate host builds (entries `0x004678C0` and `0x00467BD0`; 2,523 and 2,486
+lifted functions respectively); see [1.0 base hosts](#10-base-hosts).
 
 The same host source also builds as an x86-64 Linux ELF and runs under Linux;
 see [Linux host](#linux-host) below.
@@ -39,37 +38,49 @@ per-vertex colours. The engine submits about 1,281 triangles per room frame.
 Implementing that primitive filled the missing 3D objects (chair,
 doorway/outdoor view, king, chess table, book, globe and story board).
 
-German and Italian data sets are supported by setup and language selection; the
-full Windows visual pass above was exercised with the English data. On Linux,
-the German (`--language de`, LANGID `0x0407`) and Italian (`--language it`,
-LANGID `0x0410`) localized profile screens were also captured. The software
-plugin lift remains a reference analysis (422 functions) but is not linked into
-the host. The default host links the 2,767-function 2.06B executable; the English
-base host links the 2,523-function 1.0 executable.
+German and Italian data sets are supported by setup and language selection. The
+update host has also navigated a German profile into the 3D room. On Linux, the
+German (`--language de`, LANGID `0x0407`) and Italian (`--language it`, LANGID
+`0x0410`) localized profile screens were captured. The software plugin lift
+remains a reference analysis (422 functions) but is not linked into the host.
+The default host links the 2,767-function 2.06B executable; the three 1.0 base
+hosts link the English 2,523-function and German/Italian 2,486-function
+executables.
 
-## English 1.0 base host
+## 1.0 base hosts
 
-The localized executable extracted from the 1.0 disc's `main.z` is lifted and
+The localized executable extracted from each 1.0 disc's `main.z` is lifted and
 linked as its own host. The English release has an entry of `0x004678C0`, an
-image span of `0x2F7000` and an image end of `0x6F7000`. Its KLib texture-format
-table is at `0x006B9B80` (count word, followed by the 0x38-byte descriptors); the
-2.06B table is at `0x006F38C0`. The host selects the table from the lifted entry
-point before the engine starts.
+image span of `0x2F7000` and an image end of `0x6F7000`; its KLib texture-format
+table is at `0x006B9B80`. The German and Italian releases have entry
+`0x00467BD0`, image span `0x2F9000`, image end `0x6F9000` and their texture-format
+table at `0x006BBB40`. The tables are count words followed by 0x38-byte
+descriptors; the 2.06B table is at `0x006F38C0`. The host selects the table from
+the lifted entry point before the engine starts.
 
-The lift needs the manual seed `0x00468620`. Stock recovery misses a `.data`
-function pointer to this small registration function, and boot stops at
+The English lift needs the manual seed `0x00468620`. Stock recovery misses a
+`.data` function pointer to this small registration function, and boot stops at
 `ICALL: unresolved VA 0x00468620`. With the seed, the English module contains
-2,523 functions and 194 recovered seeds. The base module has no board-selection
-click-assist patch; `click_assist` currently affects only 2.06B.
+2,523 functions and 194 recovered seeds. The German and Italian modules lift
+without a manual seed and each contain 2,486 functions. None of the base modules
+has a board-selection click-assist patch; `click_assist` currently affects only
+2.06B.
 
 The base profile screen exposed a depth-order difference. Its texture-256 2D
 backdrop polygons are interleaved with the 3D feather triangles and share their
-1/w depth range. The 1.0 host applies a `+0.001` polygon depth bias (the 2.06B
-host keeps zero), which keeps the backdrop pass behind the feather and restores
-the original profile screen. The English base profile screen, profile creation,
-3D main-menu room and `lmi.avi` intro were validated, and the base host also
-builds on Linux. German/Italian base executables and the base click-assist patch
-remain outstanding.
+1/w depth range. All 1.0 base hosts apply a `+0.001` polygon depth bias (the
+2.06B host keeps zero), which keeps the backdrop pass behind the feather and
+restores the original profile screen. The English base profile screen, profile
+creation, 3D main-menu room and `lmi.avi` intro were validated. The German and
+Italian base profile screens, profile creation and 3D rooms were validated
+against clean base-only setups built from their ISOs.
+
+The German and Italian 1.0 engines pass two stale pointers to `HeapFree` during
+the profile-to-room transition. The host's heap validation now verifies that the
+guest header is in mapped guest memory and contains the heap magic before
+touching it, so these invalid frees are logged and ignored instead of faulting
+the host. The rooms then load and render. The stale frees are still a known
+localized-base oddity; longer gameplay validation is outstanding.
 
 ## MIDI music
 
@@ -95,8 +106,8 @@ A native WinMM output backend is available as an opt-in (`native_midi=1` in
 is present). If the device cannot be opened it falls back to the software synth.
 The software path is the default because MIDI devices may enumerate on systems
 where they cannot actually be opened. `midi_selftest` checks the stream parser,
-timing, callbacks and teardown; the update and English base hosts streamed music
-on Windows, and the update host streamed it under Linux/Xvfb.
+timing, callbacks and teardown; the update and all three 1.0 base hosts streamed
+music on Windows, and the update host streamed it under Linux/Xvfb.
 
 ## AVI movies
 
@@ -136,9 +147,9 @@ movie-less build even if the libraries are available.
 Verified: the 2.06B host played the startup `lmi.avi` (320x240, 280 frames),
 `krisalis.avi` (320x240, 38 frames) and `intro.avi` (320x200, 499 frames) in
 order; `intro.avi` is letterboxed at `0,40-640,440` and the other two fill the
-screen. The English 1.0 base host decoded and drew its `lmi.avi`. A temporary
-swap of an advisor MS Video 1/CRAM clip for `lmi.avi` decoded 128x128 frames with
-no audio stream. On Linux, the 2.06B host rendered startup movie frames under
+screen. The English and German 1.0 base hosts decoded and drew their `lmi.avi`.
+A temporary swap of an advisor MS Video 1/CRAM clip for `lmi.avi` decoded 128x128
+frames with no audio stream. On Linux, the 2.06B host rendered startup movie frames under
 Xvfb with FFmpeg 6.1.1. A host-audio capture during the Windows intro was
 non-silent, confirming the movie soundtrack reaches the output mix.
 
@@ -159,6 +170,9 @@ SDL2_ttf 2.20.2, FFmpeg 6.1.1 and Mesa 24.0.9 llvmpipe under Xvfb:
 - with Xvfb/GLX, the host creates an OpenGL 4.5 compatibility context, registers
   the native KLib driver at `0x6EA180`, and captures 1280x960 frames;
 - English, German and Italian localized profile screens render correctly;
+- the German and Italian 1.0 base hosts boot from base-only localized data,
+  create a profile and reach their 3D rooms under Xvfb; the same two stale
+  HeapFree pointers as on Windows are logged and ignored;
 - startup AVI movie frames render correctly under Xvfb with the FFmpeg 6.1.1
   development/runtime libraries.
 
@@ -186,12 +200,12 @@ have not yet been exercised on either platform.
   texture bind, per-vertex or constant colour, and alpha-blend state.
 - The renderer uses a 16-bit depth buffer. Depth values are derived from the
   engine's `1/w` vertex values using the software driver's transform
-  `(0.75 - 0.5/W) / 0.75`, with a corrected orthographic Z sign. The English 1.0
-  engine adds a `+0.001` polygon depth bias so its 2D profile backdrop stays
+  `(0.75 - 0.5/W) / 0.75`, with a corrected orthographic Z sign. The 1.0 base
+  engines add a `+0.001` polygon depth bias so the 2D profile backdrop stays
   behind the 3D feather; 2.06B uses zero.
 - The texture-format table address is engine-specific: `0x006B9B80` for English
-  1.0 and `0x006F38C0` for 2.06B. `renderer_gl_set_engine_entry` selects it from
-  the lifted entry point.
+  1.0, `0x006BBB40` for German/Italian 1.0 and `0x006F38C0` for 2.06B.
+  `renderer_gl_set_engine_entry` selects it from the lifted entry point.
 - Strip/fan slots 0x78 and 0x7C and the chromakey state bit are not yet
   implemented. The tested room and story screens use the polygon and
   single-triangle paths.
@@ -199,15 +213,15 @@ have not yet been exercised on either platform.
 ## Runtime build and pcrecomp patch
 
 pcrecomp is pinned at a revision that predates the changes needed for lifted
-renderer DLLs and MinGW data linkage. Those changes are kept as a reviewable
-patch:
+renderer DLLs, MinGW data linkage and safe heap-pointer validation. Those
+changes are kept as a reviewable patch:
 
 ```powershell
 git submodule update --init --recursive
 git -C third_party/pcrecomp apply ../../patches/pcrecomp-win64-host.patch
 ```
 
-The patch makes two kinds of change:
+The patch makes three kinds of change:
 
 - `RECOMP_WEAK` and `RECOMP_SHARED_DATA` use `__attribute__((selectany))` under
   MinGW/PE. Without it, weak globals were not merged across translation units
@@ -219,6 +233,10 @@ The patch makes two kinds of change:
   `hle_module_add_virtual` API registers host-supplied modules such as
   `KLIB_OpenGL_PlugIn.dll`, so the engine's OpenGL plugin probe resolves the
   renderer hook without a real DLL.
+- the based heap validator checks that a block header lies in mapped guest
+  memory before reading its magic. The German/Italian 1.0 engines pass two stale
+  `HeapFree` pointers during the profile-to-room transition; those frees are
+  logged and ignored instead of faulting the host, and the rooms render.
 
 The build uses MinGW-w64 GCC 16.1.0, CMake 3.31, Ninja 1.12, SDL2 2.32.10 and
 SDL2_ttf 2.24.0. The runtime is compiled with
@@ -232,11 +250,12 @@ host also accepts `--config` directly. `LEGOCHESS_CONFIG` can select another
 file; CLI options after the launcher override the file.
 
 `legochess.ini` supports `exe`, `data`, `language` (`auto`, `en`, `de`, `it`),
-`opengl`, `headless`, `click_assist`, and `click_log`. Relative paths are
-resolved against the config file. The sample points at `game/en` and enables
-`click_assist`; set it to `0` for the original square-only hit test. The host's
-built-in default for every optional improvement is off. New port-side
-improvements should be added to this config/CLI toggle surface.
+`opengl`, `headless`, `click_assist`, `native_midi` and `click_log`. Relative
+paths are resolved against the config file. The sample points at `game/en`,
+enables `click_assist` and leaves `native_midi` at 0; set `click_assist` to `0`
+for the original square-only hit test, and `native_midi=1` to try a native WinMM
+MIDI device. The host's built-in default for every optional improvement is off.
+New port-side improvements should be added to this config/CLI toggle surface.
 `LEGOCHESS_CLICK_ASSIST` and `LEGOCHESS_CLICKLOG` remain developer fallbacks
 used only when neither a config key nor a CLI option sets the value.
 
@@ -295,8 +314,8 @@ used only when neither a config key nor a CLI option sets the value.
   bytes); `msadpcm_selftest` is registered with CTest.
 - **MIDI:** the game's MIDI stream is backed by the portable software synth by
   default, with an optional native WinMM backend; see [MIDI music](#midi-music).
-  The update and English base hosts streamed music on Windows, and the update
-  host streamed it under Linux/Xvfb.
+  The update and all three 1.0 base hosts streamed music on Windows, and the
+  update host streamed it under Linux/Xvfb.
 - **AVI:** the engine's AVIFile/AVIStream movie path is implemented on FFmpeg and
   movie frames are drawn through KLib slot `0x8C`; see
   [AVI movies](#avi-movies). The startup intro sequence, a swapped-in advisor
@@ -322,9 +341,10 @@ used only when neither a config key nor a CLI option sets the value.
   `0x1C`. An optional click assist is now available with `--click-assist` (or
   `LEGOCHESS_CLICK_ASSIST=1`): it redirects an empty-tile torso click to the
   frontmost friendly piece in the same file within two ranks and reruns the
-  normal selection path. The host default is off; the sample launcher config
-  enables it. Pawn-row clicks and destination moves were verified to stay
-  unchanged. The lift driver applies the required call with
+  normal selection path. The assist is currently patched into the 2.06B engine
+  only; the 1.0 base engines are not patched yet. The host default is off; the
+  sample launcher config enables it. Pawn-row clicks and destination moves were
+  verified to stay unchanged. The lift driver applies the required call with
   `tools/click_assist_patch.py`. Actual chess gameplay input, save/load and full
   keyboard/mouse coverage still need validation.
 - **Click diagnostics:** `--clicklog <file>`, `click_log` in `legochess.ini`,
@@ -372,17 +392,18 @@ integration runs described above rather than a data-independent CTest.
    synth, AVI movie playback is implemented on FFmpeg, and MS ADPCM sound
    decoding is complete. Validate story/advisor movie overlays and audio during
    live gameplay, and package the FFmpeg runtime libraries with the Windows host.
-3. **Executable/update support:** lift and select the German/Italian 1.0 base
-   executables and validate localized/mixed data/executable combinations. The
-   English 1.0 base and 2.06B international update are supported in separate
-   hosts.
+3. **Executable/update/localization support:** the English, German and Italian
+   1.0 base executables and the 2.06B international update are supported in
+   separate hosts; validate localized/mixed data/executable combinations and
+   investigate the localized-base stale HeapFree pointers. A board-selection
+   click-assist patch for the 1.0 base engines remains open.
 4. **Gameplay and input:** validate chess gameplay, piece movement, save/load
    and full keyboard/mouse behavior; profile creation, menus, camera movement
    and Story game navigation are now exercised. The click assist is an optional
    config/CLI toggle and needs broader validation.
-5. **Linux host:** the target builds, renders the localized profile screens, and
-   plays MIDI and startup AVI movies; add a reproducible container/CI build and
-   validate full gameplay and audio parity.
+5. **Linux host:** the target builds, renders the localized profile screens and
+   localized base rooms, and plays MIDI and startup AVI movies; add a reproducible
+   container/CI build and validate full gameplay and audio parity.
 6. **Packaging and toggles:** launcher wrappers (`legochess.cmd`,
    `legochess.sh`) and `legochess.ini` now exist; automatic language selection
    comes from the manifest copy in the game data directory. Add a console-less

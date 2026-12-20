@@ -7,9 +7,8 @@ target.
 
 The repository contains no game data. Users must supply their own ISO, plus the
 official 2.06B update for the default 2.06B host, or only the base 1.0 disc data
-for the English 1.0 host. German and Italian 1.0 base executables are not lifted
-yet. Extracted data and generated code live in ignored `game/` and `work/`
-directories.
+for one of the English, German or Italian 1.0 base hosts. Extracted data and
+generated code live in ignored `game/` and `work/` directories.
 
 ## Status
 
@@ -26,19 +25,22 @@ directories.
   3D objects, the Story game map and the Story game board. The tested 2.06B boot
   passes the CD check, loads the UI string table and runs in English; setup and
   host language selection support German and Italian data sets.
-- **English 1.0 base host boots and renders natively:** the un-updated English
-  `Lego Chess.exe` has a separate lift and host build. It passes the CD check and
-  renders the profile screen, profile creation and the 3D main-menu room with the
-  native OpenGL driver. German and Italian 1.0 base executables are not lifted
-  yet.
+- **All three 1.0 base hosts boot and render natively:** the un-updated English,
+  German and Italian `Lego Chess.exe` files each have their own lift and host
+  build. They pass the CD check and render the localized profile screen, profile
+  creation and the 3D main-menu room with the native OpenGL driver. The German
+  and Italian 1.0 engines pass two stale pointers to `HeapFree` at the
+  profile-to-room transition; the HLE now validates heap headers and ignores
+  them, and the rooms render correctly.
 - **Linux x64 host builds and renders natively:** the same host source builds as
   an x86-64 ELF. On Alpine 3.20 (musl) with SDL2 2.28.5, SDL2_ttf 2.20.2,
   FFmpeg 6.1.1 and Mesa 24.0.9 llvmpipe under Xvfb, the runtime self-tests, the
   ADPCM decoder test, the config test and the MIDI synth test pass, the headless
   host boots the user-supplied 2.06B executable and data, and the native OpenGL
   driver captures 1280x960 profile frames. English, German and Italian localized
-  profile screens render correctly, and the startup AVI intro frames also render
-  under Xvfb.
+  profile screens render correctly, the German and Italian 1.0 base hosts reach
+  their localized 3D rooms, and the startup AVI intro frames also render under
+  Xvfb.
 - **Sound effects decode natively:** the startup ACM conversions decode the
   game's 4-bit MS ADPCM WAVs to real 16-bit PCM. Full and partial blocks,
   mono/stereo audio and the WAVEFORMATEX coefficient table are handled; the PCM
@@ -47,29 +49,32 @@ directories.
   served by a dependency-free software synth mixed into the host audio stream.
   It consumes the game's MIDIEVENT buffers, follows tempo and time division,
   renders notes/controllers/program changes, and returns the position/done
-  callbacks that keep the game's double buffer refilled. The update and English
-  base hosts streamed music continuously on Windows; the Linux host also
-  streamed it under Xvfb. A native WinMM device is available as an opt-in
-  backend through `native_midi=1` or `--native-midi`; software is the default.
+  callbacks that keep the game's double buffer refilled. The update host and all
+  three 1.0 base hosts streamed music continuously on Windows; the Linux update
+  host also streamed it under Xvfb. A native WinMM device is available as an
+  opt-in backend through `native_midi=1` or `--native-midi`; software is the
+  default.
 - **AVI movies play through FFmpeg:** the game's AVIFile/AVIStream playback path
   is implemented on FFmpeg. It decodes the Indeo 5 and MS Video 1 clips used by
   the intro, story and advisor AVIs into packed DIB frames for the engine, and
   normalizes PCM audio to 16-bit for the engine's movie sound path. The update
   host played the complete startup `lmi.avi` → `krisalis.avi` → `intro.avi`
-  sequence and a swapped-in advisor CRAM clip; the English base host decoded its
-  `lmi.avi` intro; the Linux host rendered movie frames under Xvfb. A captured
-  host-audio mix confirmed the movie soundtrack is played. FFmpeg is an optional
+  sequence and a swapped-in advisor CRAM clip; the English base and localized
+  German base hosts decoded their `lmi.avi` intros; the Linux host rendered movie
+  frames under Xvfb. A captured host-audio mix confirmed the movie soundtrack is
+  played. FFmpeg is an optional
   build dependency; without it the host still builds and skips AVI movies.
-- **Still in progress:** German and Italian 1.0 base executables, end-to-end
-  validation of story/advisor movie playback during live gameplay, full chess
-  gameplay and save/load validation, and a console-less release build remain.
-  Port-side improvements are exposed through launcher/config toggles; the
-  optional click assist and native MIDI backend are examples.
+- **Still in progress:** end-to-end validation of story/advisor movie playback
+  during live gameplay, full chess gameplay and save/load validation, a
+  board-selection click-assist patch for the 1.0 base engines, and a
+  console-less release build remain. Port-side improvements are exposed through
+  launcher/config toggles; the optional click assist and native MIDI backend are
+  examples.
 - The default code target for all three languages is the official 2.06B
-  executable; the English 1.0 base uses its own lifted executable and host build.
-  The localized 1.0 executables differ and are not lifted yet. 2.06B is
-  international and installs the same executable for every language. Language
-  differences live in the game data archives and the localized UI text table.
+  executable; each supported 1.0 language also has its own lifted executable and
+  host build. 2.06B is international and installs the same executable for every
+  language; the 1.0 language differences live in the executable, game data
+  archives and localized UI text table.
 
 See [docs/X64_HOST.md](docs/X64_HOST.md) for the current bring-up findings.
 
@@ -154,17 +159,30 @@ The extractor:
 
 The command fails closed on an unsupported ISO or update unless
 `--allow-unknown-build` is explicitly passed. The default host build targets the
-2.06B executable; supply `--patch` for a runnable host data directory. The
-English 1.0 base executable is supported by a separate lift and host; see
-[Base 1.0 host](#base-10-host) below. The German and Italian 1.0 base executables
-are retained for that work.
+2.06B executable; supply `--patch` for a runnable update data directory. For a
+1.0 base-only runtime, run the same command without `--patch`, using separate
+directories so the update and base sets do not overwrite each other:
+
+```powershell
+python extract_game.py --iso "D:\isos\LEGO Chess.iso" `
+  --game-dir work/en/base_game --work-dir work/en/base_work
+
+python extract_game.py --iso "D:\isos\LEGO Schach (Germany).iso" `
+  --game-dir work/de/base_game --work-dir work/de/base_work
+
+python extract_game.py --iso "D:\isos\LEGO Scacchi (Italy) (Rerelease).iso" `
+  --game-dir work/it/base_game --work-dir work/it/base_work
+```
+
+The English, German and Italian 1.0 base executables are supported by separate
+lifts and hosts; see [Base 1.0 host](#base-10-host) below.
 
 ## Host runtime build
 
 The Windows host uses the pcrecomp runtime, pinned as a submodule at
 `third_party/pcrecomp` (`5c61db4c98cded9c79acb5ff98dea9b907527f4b`). The host
-needs a small runtime patch for the host-supplied virtual OpenGL module and
-MinGW data linkage:
+needs a small runtime patch for the host-supplied virtual OpenGL module, MinGW
+data linkage and safe validation of guest heap pointers:
 
 ```powershell
 git submodule update --init --recursive
@@ -250,44 +268,67 @@ driver setup and game logic run without presenting a window.
 
 ### Base 1.0 host
 
-The English 1.0 executable has no update overlay and is linked as its own host
-binary. Lift it with the registration seed that the 2.06B lift does not need:
+Each 1.0 executable has no update overlay and is linked as its own host binary.
+The releases differ in layout:
+
+| Host | Entry | Image span | KLib texture-format table |
+|---|---|---|---|
+| English 1.0 | `0x004678C0` | `0x2F7000` | `0x006B9B80` |
+| German/Italian 1.0 | `0x00467BD0` | `0x2F9000` | `0x006BBB40` |
+
+The English executable needs a registration seed; the German and Italian
+executables lift without one:
 
 ```powershell
-python tools/lift_game.py --exe "work/en/original/base/Lego Chess.exe" `
+python tools/lift_game.py --exe "work/en/base_work/original/base/Lego Chess.exe" `
   --out work/en/recomp_base --seed 0x00468620
+python tools/lift_game.py --exe "work/de/base_work/original/base/Lego Chess.exe" `
+  --out work/de/recomp_base
+python tools/lift_game.py --exe "work/it/base_work/original/base/Lego Chess.exe" `
+  --out work/it/recomp_base
 ```
 
 The seed is the small registration function at `0x00468620`; without it the stock
-recovery pass misses a `.data` function pointer and the base starts with an
-unresolved indirect call. Configure a second host against that lift:
+recovery pass misses a `.data` function pointer and the English base starts with
+an unresolved indirect call. The German and Italian lifts each contain 2,486
+functions. Build one host per language using the main host build configuration
+above, substituting the build directory and lifted module:
 
-```powershell
-cmake -S . -B build/host-x64-base -G Ninja `
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc `
-  "-DCMAKE_PREFIX_PATH=C:\deps\SDL2-2.32.10\x86_64-w64-mingw32;C:\deps\SDL2_ttf-2.24.0\x86_64-w64-mingw32" `
-  "-DLEGOCHESS_FFMPEG_ROOT=C:\deps\ffmpeg-n8.1-latest-win64-gpl-shared-8.1" `
-  "-DLEGOCHESS_RECOMP_DIR=C:/path/to/work/en/recomp_base"
-cmake --build build/host-x64-base --target legochess_recomp
+```text
+build/host-x64-base       -> work/en/recomp_base  (English)
+build/host-x64-de-base    -> work/de/recomp_base  (German)
+build/host-x64-it-base    -> work/it/recomp_base  (Italian)
 ```
 
-Use a clean game-data directory with the retail `KLIB_*` renderer DLLs removed so
-the host's native OpenGL driver is the one that loads. Select the base host in
-`legochess.ini` with `host_windows` (or `host_linux`), and point `exe`/`data` at
-the base data directory:
+Use a clean game-data directory with the retail `KLIB_*` renderer DLLs removed
+(setup does this) so the host's native OpenGL driver is the one that loads.
+Select the host in `legochess.ini` with `host_windows` (or `host_linux`), and
+point `exe`/`data` at the matching base data directory. Example for German:
 
 ```ini
-host_windows=build\host-x64-base\legochess_recomp.exe
-exe=game/en/Lego Chess.exe
-data=game/en
+host_windows=build\host-x64-de-base\legochess_recomp.exe
+exe=work/de/base_game/Lego Chess.exe
+data=work/de/base_game
 ```
 
-The base engine uses a different KLib texture-format table address
-(`0x006B9B80` versus `0x006F38C0` for 2.06B) and needs a small polygon depth bias
-to keep its 2D profile backdrop behind the 3D feather. The host selects both
-automatically from the lifted entry point. The English base profile screen, room
-and `lmi.avi` intro are validated on Windows and its host builds on Linux;
-German/Italian base executables and the base click-assist patch remain open.
+The same pattern selects `build\host-x64-base` for English and
+`build\host-x64-it-base` for Italian. The host reads the language from
+`<data>/extracted.json`; `--language en`, `de` or `it` can override it.
+
+The base engines use different KLib texture-format table addresses
+(`0x006B9B80` for English, `0x006BBB40` for German/Italian and `0x006F38C0` for
+2.06B) and need a small polygon depth bias to keep the 2D profile backdrop
+behind the 3D feather. The host selects both automatically from the lifted entry
+point.
+
+The English base profile screen, profile creation, 3D room and `lmi.avi` intro
+were validated on Windows; the German and Italian base profile screens, profile
+creation and 3D rooms were validated against their base-only localized data.
+The German and Italian 1.0 engines pass two stale pointers to `HeapFree` during
+the profile-to-room transition. The host validates heap headers before freeing and
+ignores those pointers (logging them); the rooms still render. A clean
+explanation for the engine's stale pointers, longer gameplay validation and a
+board-selection click-assist patch for all 1.0 base engines remain open.
 
 `--language` accepts `en`, `de` or `it`; `--langid` accepts any 16-bit Windows
 LANGID (for example `0x0407`). If neither option is given, the host reads
@@ -348,12 +389,37 @@ Run the Linux host:
   --data game/it --opengl --language it
 ```
 
+The three 1.0 base hosts use the same source with their own lifted modules.
+Configure them in separate build directories:
+
+```sh
+cmake -S . -B build/linux-x64-base -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DLEGOCHESS_RECOMP_DIR=work/en/recomp_base
+cmake -S . -B build/linux-x64-de-base -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DLEGOCHESS_RECOMP_DIR=work/de/recomp_base
+cmake -S . -B build/linux-x64-it-base -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DLEGOCHESS_RECOMP_DIR=work/it/recomp_base
+cmake --build build/linux-x64-base -j 8
+cmake --build build/linux-x64-de-base -j 8
+cmake --build build/linux-x64-it-base -j 8
+
+./build/linux-x64-base/legochess_recomp \
+  --exe "work/en/base_game/Lego Chess.exe" --data work/en/base_game --opengl
+./build/linux-x64-de-base/legochess_recomp \
+  --exe "work/de/base_game/Lego Chess.exe" --data work/de/base_game \
+  --opengl --language de
+./build/linux-x64-it-base/legochess_recomp \
+  --exe "work/it/base_game/Lego Chess.exe" --data work/it/base_game \
+  --opengl --language it
+```
+
 For a windowless smoke test, add `--headless` and set
 `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy` when there is no display. A
 renderer check without a desktop can run under Xvfb with Mesa's software
 renderer; the verified setup was Alpine 3.20, GCC 13.2.1, CMake 3.29.3,
 SDL2 2.28.5, SDL2_ttf 2.20.2, FFmpeg 6.1.1 and Mesa 24.0.9 llvmpipe (OpenGL 4.5
-compatibility). The startup AVI intro frames were also rendered under Xvfb.
+compatibility). The startup AVI intro frames were also rendered under Xvfb, and
+the German and Italian 1.0 base hosts reached their localized 3D rooms.
 
 ### Launcher and configuration toggles
 
@@ -407,11 +473,13 @@ for the startup AVI sequence before injecting input.
   frontmost friendly piece in the same file within two ranks. The host default
   is off; the sample `legochess.ini` enables it. Pawn selection and destination
   clicks are unchanged.
-- The 2.06B host uses the official 2.06B international executable. The English
-  1.0 base executable can also be lifted and run in a separate host (see
-  [Base 1.0 host](#base-10-host)); the German and Italian 1.0 base executables are
-  not lifted yet. The base lift has no board-selection click-assist patch, so
-  `click_assist` currently affects only 2.06B.
+- The 2.06B host uses the official 2.06B international executable. The English,
+  German and Italian 1.0 base executables can also be lifted and run in separate
+  hosts (see [Base 1.0 host](#base-10-host)). The base lifts have no
+  board-selection click-assist patch, so `click_assist` currently affects only
+  2.06B. The German and Italian base engines pass two stale `HeapFree` pointers
+  at the profile-to-room transition; the host now safely ignores invalid heap
+  pointers and logs them.
 - Click diagnostics: pass `--clicklog <file>`, set `click_log` in
   `legochess.ini`, or set `LEGOCHESS_CLICKLOG` to write raw mouse-button events,
   the button state seen by the game's `GetKeyState`/`GetAsyncKeyState` calls, raw

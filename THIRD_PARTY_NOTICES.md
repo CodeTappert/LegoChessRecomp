@@ -9,9 +9,9 @@ submodule at `third_party/pcrecomp`, pinned to
 helpers also reuse its Python PKWARE DCL “explode” port from
 `tools/assets/is3extract.py`, and its `LICENSES/blast-zlib.txt` notice.
 The host also applies `patches/pcrecomp-win64-host.patch` (preferred-base module
-loading, lifted-DLL import/DllMain support, native export lookup, and MinGW
-`selectany` data linkage). pcrecomp is MIT licensed; its license text is in
-`LICENSES/PCRECOMP_MIT.txt`.
+loading, lifted-DLL import/DllMain support, native export lookup, MinGW
+`selectany` data linkage, and safe validation of guest heap pointers). pcrecomp
+is MIT licensed; its license text is in `LICENSES/PCRECOMP_MIT.txt`.
 
 ## zlib contrib/blast
 

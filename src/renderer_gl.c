@@ -402,6 +402,10 @@ void renderer_gl_set_engine_entry(uint32_t entry) {
         g_texture_format_count_va = 0x006B9B80u;
         g_polygon_depth_bias = 0.001f;
         break;
+    case 0x00467BD0u: /* German and Italian 1.0 base */
+        g_texture_format_count_va = 0x006BBB40u;
+        g_polygon_depth_bias = 0.001f;
+        break;
     case 0x004712D4u: /* 2.06B international update */
     default:
         break;

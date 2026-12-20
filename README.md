@@ -278,6 +278,13 @@ SDL2 2.28.5, SDL2_ttf 2.20.2 and Mesa 24.0.9 llvmpipe (OpenGL 4.5 compatibility)
   selection needs the cursor to rest over the figure briefly. The host now
   coalesces mouse-move messages and latches short button presses, but the
   hover timing still needs a proper fix.
+- Click diagnostics: pass `--clicklog <file>` (or set `LEGOCHESS_CLICKLOG`) to
+  write raw mouse-button events, the button state seen by the game's
+  `GetKeyState`/`GetAsyncKeyState` calls, raw and transformed cursor positions,
+  and a few board/UI globals. While logging is enabled, F9 marks a click that
+  did not select and F10 marks one that did; those keys are consumed by the
+  logger. The host itself never chooses click targets; the log separates input
+  delivery from the game's own hit-testing and turn state.
 - Language selection is automatic from `<game-dir>/extracted.json` (or an
   explicit `--language`/`--langid`); a packaged launcher that hides the console
   in release builds still needs work.

@@ -181,6 +181,13 @@ SDL2_ttf 2.24.0. The runtime is compiled with
   pumped in the same input burst as a cursor move can still be missed; that
   hover timing remains an open issue. Actual chess gameplay input, save/load
   and full keyboard/mouse coverage still need validation.
+- **Click diagnostics:** `--clicklog <file>` (or `LEGOCHESS_CLICKLOG`) makes
+  the runtime log raw mouse-button events, the button state returned by
+  `GetKeyState`/`GetAsyncKeyState`, raw and transformed cursor positions, and
+  candidate board/UI globals with millisecond timestamps. F9 marks a failed
+  selection, F10 a successful one; the marker keys are swallowed while logging.
+  The host does not choose click targets; this only records what the game's own
+  hit-testing and turn logic receive.
 
 ## Upstream self-test results
 

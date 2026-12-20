@@ -112,6 +112,7 @@ static void usage(const char *prog) {
             "usage: %s --exe <Lego Chess.exe> --data <game-data-dir> [--headless]\n"
             "       [--preload <lifted-module.dll>]...\n"
             "       [--opengl] [--language en|de|it | --langid <LANGID>]\n"
+            "       [--clicklog <file>]  log mouse events and F9/F10 markers\n"
             "       If neither language option is given, extracted.json in --data selects it.\n",
             prog);
 }
@@ -147,12 +148,15 @@ int main(int argc, char **argv) {
     const char *exe = NULL;
     const char *data = NULL;
     const char *language = NULL;
+    const char *clicklog = getenv("LEGOCHESS_CLICKLOG");
+    if (clicklog && !*clicklog) clicklog = NULL;
     const char *preloads[MAX_PRELOADS];
     int npreloads = 0;
     int have_langid = 0;
     uint16_t langid = 0x0409u;
     int headless = 0;
     int opengl = 0;
+    FILE *clicklog_file = NULL;
 
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--exe") && i + 1 < argc) {
@@ -171,6 +175,8 @@ int main(int argc, char **argv) {
             }
             langid = (uint16_t)value;
             have_langid = 1;
+        } else if (!strcmp(argv[i], "--clicklog") && i + 1 < argc) {
+            clicklog = argv[++i];
         } else if (!strcmp(argv[i], "--preload") && i + 1 < argc) {
             if (npreloads >= MAX_PRELOADS) {
                 fprintf(stderr, "[host] too many --preload modules\n");
@@ -220,6 +226,23 @@ int main(int argc, char **argv) {
         if (absolute_path(preloads[i], preload_abs[i], sizeof preload_abs[i])) {
             return 2;
         }
+    }
+
+    if (clicklog) {
+        clicklog_file = fopen(clicklog, "w");
+        if (!clicklog_file) {
+            fprintf(stderr, "[host] cannot open click log %s: %s\n",
+                    clicklog, strerror(errno));
+            return 2;
+        }
+        fprintf(clicklog_file,
+                "# LEGO Chess input log\n"
+                "# F9 = click did not select, F10 = click did select\n"
+                "# data: %s\n# exe: %s\n",
+                data_abs, exe_abs);
+        fflush(clicklog_file);
+        hle_input_set_log(clicklog_file);
+        fprintf(stderr, "[host] click log: %s\n", clicklog);
     }
 
 #ifdef _WIN32
@@ -325,5 +348,9 @@ int main(int argc, char **argv) {
 
     uint32_t result = recomp_host_run();
     fprintf(stderr, "[host] entry returned 0x%08X\n", result);
+    if (clicklog_file) {
+        fprintf(clicklog_file, "# entry returned 0x%08X\n", result);
+        fclose(clicklog_file);
+    }
     return 0;
 }

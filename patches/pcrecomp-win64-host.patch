@@ -132,10 +132,10 @@ index b4bd7b8..8e9f8ce 100644
      RET(va, 2);
  }
 diff --git a/runtime/win32hle/user32.c b/runtime/win32hle/user32.c
-index 86ff7a4..51843cd 100644
+index 86ff7a4..ec23a5b 100644
 --- a/runtime/win32hle/user32.c
 +++ b/runtime/win32hle/user32.c
-@@ -152,6 +152,13 @@ static void set_focus(uint32_t h);
+@@ -152,6 +152,43 @@ static void set_focus(uint32_t h);
  static int g_screen_w = 640, g_screen_h = 480;
  static int g_cursor_x, g_cursor_y, g_cursor_shown = 0;
  static uint8_t g_keys[256];                      /* bit 7: down, bit 0: toggled */
@@ -146,10 +146,40 @@ index 86ff7a4..51843cd 100644
 +static uint8_t g_button_latch;                   /* bits 1, 2, 4: VK_L/M/RBUTTON */
 +static uint32_t g_button_latch_ms;
 +#define BUTTON_LATCH_MS 250u
++
++/* Optional input-event log, enabled by the host (--clicklog). */
++static FILE *g_input_log;
++static uint8_t g_input_log_btn[8];
++static int g_input_log_init;
++static void input_log(const char *fmt, ...) {
++    if (!g_input_log) return;
++    va_list ap;
++    fprintf(g_input_log, "[%8u] ", (unsigned)hle_ticks_ms());
++    va_start(ap, fmt);
++    vfprintf(g_input_log, fmt, ap);
++    va_end(ap);
++    fputc('\n', g_input_log);
++    fflush(g_input_log);
++}
++void hle_input_set_log(FILE *f) {
++    g_input_log = f;
++    g_input_log_init = 0;
++    static const uint8_t buttons[3] = {1, 2, 4};
++    for (int i = 0; i < 3; ++i) {
++        uint8_t vk = buttons[i];
++        g_input_log_btn[vk] = (uint8_t)((g_keys[vk] & 0x80) ? 1 : 0);
++    }
++    g_input_log_init = 1;
++    if (f) {
++        setvbuf(f, NULL, _IOLBF, 0);
++        input_log("LOG start");
++    }
++}
++
  static void (*g_pump)(void);
  
  void hle_set_pump_hook(void (*fn)(void)) { g_pump = fn; }
-@@ -243,6 +250,24 @@ static int g_quit; static uint32_t g_quit_code;
+@@ -243,6 +280,24 @@ static int g_quit; static uint32_t g_quit_code;
   * thread pumping its own messages (sound.dll's, with PeekMessage(NULL)) must
   * not take the game window's. */
  static void q_push_to(uint32_t h, uint32_t m, uint32_t w, uint32_t l, uint32_t thread) {
@@ -174,10 +204,24 @@ index 86ff7a4..51843cd 100644
      if (g_qn == QN) { memmove(g_q, g_q + 1, sizeof g_q[0] * (QN - 1)); g_qn--; }
      msg_t x = { h, m, w, l, hle_ticks_ms(), g_cursor_x, g_cursor_y, thread };
      g_q[g_qn++] = x;
-@@ -750,6 +775,10 @@ void hle_input_mouse(uint32_t message, int sx, int sy) {
+@@ -750,6 +805,24 @@ void hle_input_mouse(uint32_t message, int sx, int sy) {
      uint32_t vk = message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ? 1 : message == WM_RBUTTONDOWN || message == WM_RBUTTONUP ? 2
                  : message == WM_MBUTTONDOWN || message == WM_MBUTTONUP ? 4 : 0;
      int down = message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN;
++    if (vk && g_input_log) {
++        input_log("RAW btn=%u %s screen=%d,%d gamepos=%d,%d state=%02X "
++                  "transformed=%u,%u af0c=%08X af4c=%08X af80=%08X p653c44=%08X "
++                  "b36c=%08X b9a4=%08X b03c=%08X b070=%08X reads=%d",
++                  (unsigned)vk, down ? "DOWN" : "UP", sx, sy,
++                  (int)(int16_t)MEM16(0x48BE00),
++                  (int)(int16_t)MEM16(0x48BE04),
++                  (unsigned)MEM8(0x55737C),
++                  (unsigned)MEM16(0x557370), (unsigned)MEM16(0x557372),
++                  MEM32(0x48AF0C), MEM32(0x48AF4C), MEM32(0x48AF80),
++                  MEM32(0x653C44), MEM32(0x48B36C), MEM32(0x48B9A4),
++                  MEM32(0x48B03C), MEM32(0x48B070),
++                  (int)hle_lbutton_reads);
++    }
 +    if (down && vk && !(g_keys[vk] & 0x80)) {
 +        g_button_latch |= (uint8_t)vk;
 +        g_button_latch_ms = hle_ticks_ms();
@@ -185,7 +229,31 @@ index 86ff7a4..51843cd 100644
      if (vk) g_keys[vk] = down ? (uint8_t)(0x80 | ((g_keys[vk] & 1) ^ 1)) : (uint8_t)(g_keys[vk] & 1);
      int cx, cy;
      uint32_t t;
-@@ -2005,14 +2034,27 @@ static void u_KillTimer(void) {
+@@ -774,6 +847,23 @@ void hle_input_mouse(uint32_t message, int sx, int sy) {
+ }
+ void hle_input_key(int down, uint32_t vk, uint32_t scan) {
+     vk &= 0xFF;
++    if (g_input_log && (vk == 0x78 || vk == 0x79)) {
++        if (down) {
++            input_log("MARK %s gamepos=%d,%d transformed=%u,%u state=%02X "
++                      "af0c=%08X af4c=%08X af80=%08X p653c44=%08X "
++                      "b36c=%08X b9a4=%08X b03c=%08X b070=%08X reads=%d",
++                      vk == 0x78 ? "FAIL" : "OK",
++                      (int)(int16_t)MEM16(0x48BE00),
++                      (int)(int16_t)MEM16(0x48BE04),
++                      (unsigned)MEM16(0x557370), (unsigned)MEM16(0x557372),
++                      (unsigned)MEM8(0x55737C),
++                      MEM32(0x48AF0C), MEM32(0x48AF4C), MEM32(0x48AF80),
++                      MEM32(0x653C44), MEM32(0x48B36C), MEM32(0x48B9A4),
++                      MEM32(0x48B03C), MEM32(0x48B070),
++                      (int)hle_lbutton_reads);
++        }
++        return;
++    }
+     if (down) g_keys[vk] = (uint8_t)(0x80 | ((g_keys[vk] & 1) ^ !(g_keys[vk] & 0x80)));
+     else g_keys[vk] &= 1;
+     if (vk == 0xA0 || vk == 0xA1) { if (down) g_keys[VK_SHIFT] |= 0x80; else g_keys[VK_SHIFT] &= 1; }
+@@ -2005,14 +2095,46 @@ static void u_KillTimer(void) {
  
  /* the keyboard and the mouse */
  volatile int hle_lbutton_reads;                 /* how often the game has looked at the left button */
@@ -196,6 +264,25 @@ index 86ff7a4..51843cd 100644
 +        if (g_button_latch & bit) {
 +            if (hle_ticks_ms() - g_button_latch_ms <= BUTTON_LATCH_MS) k |= 0x80;
 +            g_button_latch &= (uint8_t)~bit;
++        }
++    }
++    if (g_input_log && (vk == 1 || vk == 2 || vk == 4)) {
++        int high = (k & 0x80) != 0;
++        if (!g_input_log_init || high != g_input_log_btn[vk]) {
++            input_log("POLL btn=%u %s gamepos=%d,%d transformed=%u,%u state=%02X "
++                      "af0c=%08X af4c=%08X af80=%08X p653c44=%08X "
++                      "b36c=%08X b9a4=%08X b03c=%08X b070=%08X reads=%d",
++                      (unsigned)vk, high ? "DOWN" : "UP",
++                      (int)(int16_t)MEM16(0x48BE00),
++                      (int)(int16_t)MEM16(0x48BE04),
++                      (unsigned)MEM16(0x557370), (unsigned)MEM16(0x557372),
++                      (unsigned)MEM8(0x55737C),
++                      MEM32(0x48AF0C), MEM32(0x48AF4C), MEM32(0x48AF80),
++                      MEM32(0x653C44), MEM32(0x48B36C), MEM32(0x48B9A4),
++                      MEM32(0x48B03C), MEM32(0x48B070),
++                      (int)hle_lbutton_reads);
++            g_input_log_btn[vk] = (uint8_t)high;
++            g_input_log_init = 1;
 +        }
 +    }
 +    return k;
@@ -218,10 +305,26 @@ index 86ff7a4..51843cd 100644
  static void u_GetKeyboardState(void) { memcpy(APTR(0), g_keys, 256); RET(1, 1); }
  static void u_GetCursorPos(void) { if (A32(0)) MEM32(A32(0)) = (uint32_t)g_cursor_x, MEM32(A32(0) + 4) = (uint32_t)g_cursor_y; RET(1, 1); }
 diff --git a/runtime/win32hle/win32hle.h b/runtime/win32hle/win32hle.h
-index da8e5c9..2501b1e 100644
+index da8e5c9..9876d47 100644
 --- a/runtime/win32hle/win32hle.h
 +++ b/runtime/win32hle/win32hle.h
-@@ -293,6 +293,9 @@ int   hle_exe_path(char *out, size_t n);           /* this program's own path (t
+@@ -29,6 +29,7 @@
+ 
+ #include <stdint.h>
+ #include <stddef.h>
++#include <stdio.h>
+ #include "recomp_types.h"   /* g_eax, g_esp, MEM*, recomp_func_t, the dispatch contract */
+ 
+ /* ---- the Win32 ABI, portably ----
+@@ -180,6 +181,7 @@ void     hle_set_pump_hook(void (*fn)(void)); /* called when the queue is empty
+  * mode), input as a mouse and keyboard would give it, and what is where. */
+ void     hle_set_screen_size(int w, int h);
+ void     hle_input_mouse(uint32_t message, int screen_x, int screen_y);   /* WM_MOUSEMOVE, WM_LBUTTONDOWN, ... */
++void     hle_input_set_log(FILE *f);                                       /* optional mouse/button diagnostic log */
+ void     hle_input_key(int down, uint32_t vk, uint32_t scan);
+ void     hle_input_cursor(int screen_x, int screen_y);                    /* GetCursorPos, without a message */
+ void     hle_input_key_state(uint32_t vk, int down);                      /* GetKeyState, without a message */
+@@ -293,6 +295,9 @@ int   hle_exe_path(char *out, size_t n);           /* this program's own path (t
   * The host adds its main image (main_image 1); LoadLibraryA adds DLLs. A
   * NULL module is the main image. */
  int      hle_module_add(const char *guest_path, uint32_t base, uint32_t rsrc_rva, uint32_t rsrc_size, int main_image);

@@ -26,14 +26,17 @@ and `work/` directories.
   host language selection support German and Italian data sets.
 - **Linux x64 host builds and renders natively:** the same host source builds as
   an x86-64 ELF. On Alpine 3.20 (musl) with SDL2 2.28.5, SDL2_ttf 2.20.2 and
-  Mesa 24.0.9 llvmpipe under Xvfb, the four runtime self-tests pass, the
-  headless host boots the user-supplied 2.06B executable and data, and the
-  native OpenGL driver captures 1280x960 profile frames. English, German and
-  Italian localized profile screens render correctly.
-- **Still in progress:** the audio path still has bring-up stubs for 4-bit ADPCM
-  decoding, MIDI music and AVI intro playback. Full chess gameplay and save/load
-  validation, and a packaged launcher (including a console-less release build)
-  remain.
+  Mesa 24.0.9 llvmpipe under Xvfb, the four runtime self-tests and the ADPCM
+  decoder self-test pass, the headless host boots the user-supplied 2.06B
+  executable and data, and the native OpenGL driver captures 1280x960 profile
+  frames. English, German and Italian localized profile screens render correctly.
+- **Sound effects decode natively:** the startup ACM conversions decode the
+  game's 4-bit MS ADPCM WAVs to real 16-bit PCM. Full and partial blocks,
+  mono/stereo audio and the WAVEFORMATEX coefficient table are handled; the PCM
+  output matches Windows ACM byte-for-byte across all 164 game ADPCM files.
+- **Still in progress:** MIDI music and AVI intro playback still have bring-up
+  stubs. Full chess gameplay and save/load validation, and a packaged launcher
+  (including a console-less release build) remain.
 - The shared code target for all three languages is the official 2.06B
   executable. The localized 1.0 executables differ; 2.06B is international and
   installs the same executable for every language. Language differences live in
@@ -147,8 +150,9 @@ cmake --build build/host-x64
 ctest --test-dir build/host-x64 --output-on-failure
 ```
 
-That produces the reusable `pcrecomp_hle` runtime and four upstream smoke tests
-(`win32hle_selftest`, `ddraw_selftest`, `dinput_selftest`, `dsound_selftest`).
+That produces the reusable `pcrecomp_hle` runtime, four upstream smoke tests
+(`win32hle_selftest`, `ddraw_selftest`, `dinput_selftest`, `dsound_selftest`)
+and the host's `msadpcm_selftest` decoder test.
 
 Lift the user-supplied 2.06B executable with pcrecomp's tools. The driver
 performs pcrecomp's normal discovery plus missing entry-point recovery. It also
@@ -262,10 +266,10 @@ SDL2 2.28.5, SDL2_ttf 2.20.2 and Mesa 24.0.9 llvmpipe (OpenGL 4.5 compatibility)
   primitive (slot 0x74). The strip/fan slots 0x78/0x7C are not implemented; they
   were not exercised by the tested menus. Chromakey edge cases and some
   alpha/depth ordering still need validation against more scenes.
-- Audio Compression Manager conversion is a bring-up stub: it reports success
-  without decoding 4-bit ADPCM. MIDI has no output device, and AVI intro playback
-  deliberately fails so startup can continue. Sound effects/music and intros are
-  not yet real.
+- MS ADPCM decoding is implemented for the game's mono and stereo WAVs and
+  matches Windows ACM's PCM output. MIDI has no output device, and AVI intro
+  playback deliberately fails so startup can continue; music and intros are not
+  yet real.
 - Profile creation, camera panning, Story game selection and the Story game
   board have been exercised with synthetic input. Actual chess gameplay, piece
   movement, save/load and full keyboard/mouse behavior still need validation.

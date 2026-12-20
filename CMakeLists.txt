@@ -148,6 +148,10 @@ if(LEGOCHESS_BUILD_HOST_TESTS)
             )
         endif()
     endforeach()
+
+    add_executable(msadpcm_selftest tests/msadpcm_selftest.c src/msadpcm.c)
+    target_include_directories(msadpcm_selftest PRIVATE src)
+    add_test(NAME msadpcm_selftest COMMAND msadpcm_selftest)
 endif()
 
 # Optional game-host target. Generated C is always made from the user's own
@@ -198,6 +202,7 @@ if(LEGOCHESS_RECOMP_DIR)
     add_executable(legochess_recomp
         src/host_main.c
         src/hle_extra.c
+        src/msadpcm.c
         src/renderer_gl.c
         ${LEGOCHESS_RECOMP_SOURCES}
         "${LEGOCHESS_COMBINED_DISPATCH}"

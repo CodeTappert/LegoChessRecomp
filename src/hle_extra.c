@@ -2,8 +2,10 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "msadpcm.h"
 #include "win32hle.h"
 
 /* The 2.06B international executable selects its language from the primary
@@ -142,23 +144,98 @@ static void x_midiStreamRestart(void) { RET(MMSYSERR_NODRIVER, 1); }
 static void x_midiStreamStop(void) { RET(MMSYSERR_NODRIVER, 1); }
 static void x_midiStreamProperty(void) { RET(MMSYSERR_NODRIVER, 3); }
 
-/* Audio Compression Manager: bring-up stub only.
+/* Audio Compression Manager.
  *
- * The game feeds mono, 4-bit ADPCM buffers (tag 2, 22050/11025 Hz) into ACM
- * and expects 16-bit PCM.  These shims report success and full buffer
- * consumption so initialization can continue, but they do not decode audio.
- * Sound effects are therefore not really implemented yet; this must be
- * replaced with a real 4-bit ADPCM decoder (or a functioning ACM equivalent).
+ * The game's WAV assets are Microsoft ADPCM (format tag 2, 4-bit) and the
+ * game asks ACM for 16-bit PCM. Decode them natively; sizes follow Windows
+ * ACM's whole-block rounding (source mode rounds up, destination mode rounds
+ * down). Unsupported formats fall back to the original pass-through stub.
  */
 #define ACMERR_NOTPOSSIBLE 0x200u
+#define ACM_MAX_STREAMS 512u
+#define ACM_STREAMSIZEF_DESTINATION 1u
+
+typedef struct {
+    int active;
+    uint32_t handle;
+    int supported;
+    msadpcm_format fmt;
+} acm_stream;
+
+static acm_stream g_acm_streams[ACM_MAX_STREAMS];
+static uint32_t g_acm_next_handle = 0x4AC50001u;
+
+static acm_stream *acm_find_stream(uint32_t handle) {
+    if (!handle) return NULL;
+    for (unsigned i = 0; i < ACM_MAX_STREAMS; ++i)
+        if (g_acm_streams[i].active && g_acm_streams[i].handle == handle)
+            return &g_acm_streams[i];
+    return NULL;
+}
+
+static acm_stream *acm_alloc_stream(void) {
+    for (unsigned i = 0; i < ACM_MAX_STREAMS; ++i)
+        if (!g_acm_streams[i].active)
+            return &g_acm_streams[i];
+    acm_stream *oldest = &g_acm_streams[0];
+    for (unsigned i = 1; i < ACM_MAX_STREAMS; ++i)
+        if (g_acm_streams[i].handle < oldest->handle)
+            oldest = &g_acm_streams[i];
+    return oldest;
+}
 
 static void x_acmStreamOpen(void) {
+    uint32_t phas = A32(0);
     uint32_t src = A32(2), dst = A32(3);
-    if (A32(0)) MEM32(A32(0)) = 0x4AC50001u;
-    if (src && dst)
+    acm_stream *stream = acm_alloc_stream();
+    if (!stream) {
+        RET(ACMERR_NOTPOSSIBLE, 8);
+    }
+    memset(stream, 0, sizeof *stream);
+    stream->active = 1;
+    stream->handle = g_acm_next_handle++;
+    if (stream->handle == 0) stream->handle = g_acm_next_handle++;
+
+    if (src && dst) {
+        uint32_t src_tag = MEM16(src + 0);
+        uint32_t src_ch = MEM16(src + 2);
+        uint32_t src_rate = MEM32(src + 4);
+        uint32_t src_block = MEM16(src + 12);
+        uint32_t src_bits = MEM16(src + 14);
+        uint32_t src_cb = MEM16(src + 16);
+        uint32_t dst_tag = MEM16(dst + 0);
+        uint32_t dst_ch = MEM16(dst + 2);
+        uint32_t dst_rate = MEM32(dst + 4);
+        uint32_t dst_bits = MEM16(dst + 14);
         fprintf(stderr, "[acm] open src tag=%u ch=%u rate=%u bits=%u -> dst tag=%u ch=%u rate=%u bits=%u\n",
-                MEM16(src), MEM16(src + 2), MEM32(src + 4), MEM16(src + 14),
-                MEM16(dst), MEM16(dst + 2), MEM32(dst + 4), MEM16(dst + 14));
+                (unsigned)src_tag, (unsigned)src_ch, (unsigned)src_rate,
+                (unsigned)src_bits, (unsigned)dst_tag, (unsigned)dst_ch,
+                (unsigned)dst_rate, (unsigned)dst_bits);
+        if (src_tag == 2u && src_bits == 4u &&
+            (src_ch == 1u || src_ch == 2u) && dst_tag == 1u &&
+            dst_bits == 16u && dst_ch == src_ch && dst_rate == src_rate &&
+            src_block >= 7u * src_ch && src_cb >= 4u) {
+            uint32_t spb = MEM16(src + 18);
+            uint32_t ncoef = MEM16(src + 20);
+            if (spb == 0u)
+                spb = 2u + ((src_block - 7u * src_ch) * 2u) / src_ch;
+            if (spb >= 2u && ncoef >= 1u && ncoef <= MSADPCM_MAX_COEF &&
+                src_cb >= 4u + 4u * ncoef) {
+                stream->fmt.channels = (unsigned)src_ch;
+                stream->fmt.block_align = (unsigned)src_block;
+                stream->fmt.samples_per_block = (unsigned)spb;
+                stream->fmt.num_coef = (unsigned)ncoef;
+                for (uint32_t i = 0; i < ncoef; ++i) {
+                    stream->fmt.coef[i][0] =
+                        (int16_t)MEM16(src + 22u + i * 4u);
+                    stream->fmt.coef[i][1] =
+                        (int16_t)MEM16(src + 24u + i * 4u);
+                }
+                stream->supported = 1;
+            }
+        }
+    }
+    if (phas) MEM32(phas) = stream->handle;
     RET(0u, 8);
 }
 static void x_acmStreamPrepareHeader(void) {
@@ -167,13 +244,57 @@ static void x_acmStreamPrepareHeader(void) {
     RET(0u, 3);
 }
 static void x_acmStreamConvert(void) {
+    uint32_t has = A32(0);
     uint32_t hdr = A32(1);
-    if (hdr) {
-        fprintf(stderr, "[acm] convert hdr=%08X src=%08X len=%u dst=%08X len=%u\n",
-                hdr, MEM32(hdr + 12), MEM32(hdr + 16), MEM32(hdr + 28), MEM32(hdr + 32));
-        MEM32(hdr + 20) = MEM32(hdr + 16);     /* cbSrcLengthUsed */
-        MEM32(hdr + 36) = MEM32(hdr + 32);     /* cbDstLengthUsed */
-        MEM32(hdr + 4) |= 0x00010000u;         /* fdwStatus |= DONE */
+    if (!hdr) {
+        RET(0u, 3);
+    }
+    uint32_t src = MEM32(hdr + 12);
+    uint32_t src_len = MEM32(hdr + 16);
+    uint32_t dst = MEM32(hdr + 28);
+    uint32_t dst_len = MEM32(hdr + 32);
+    acm_stream *stream = acm_find_stream(has);
+    int decoded = 0;
+
+    if (stream && stream->supported && src && dst && src_len && dst_len) {
+        size_t exact = msadpcm_pcm_size_exact(&stream->fmt, src_len);
+        if (exact > 0) {
+            uint8_t *src_host = (uint8_t *)hle_ptr(src);
+            uint8_t *dst_host = (uint8_t *)hle_ptr(dst);
+            uint8_t *pcm = (uint8_t *)malloc(exact);
+            if (src_host && dst_host && pcm) {
+                size_t src_used = 0;
+                size_t made = msadpcm_decode(&stream->fmt, src_host, src_len,
+                                             pcm, exact, &src_used);
+                if (made > 0) {
+                    uint32_t copy = (uint32_t)(made < dst_len ? made : dst_len);
+                    memcpy(dst_host, pcm, copy);
+                    if (dst_len > copy)
+                        memset(dst_host + copy, 0, dst_len - copy);
+                    MEM32(hdr + 20) = (uint32_t)(src_used ? src_used : src_len);
+                    MEM32(hdr + 36) = copy;
+                    MEM32(hdr + 4) |= 0x00010000u;
+                    fprintf(stderr,
+                            "[acm] convert hdr=%08X src=%u dst=%u -> src_used=%u dst_used=%u\n",
+                            (unsigned)hdr, (unsigned)src_len, (unsigned)dst_len,
+                            (unsigned)(src_used ? src_used : src_len),
+                            (unsigned)copy);
+                    decoded = 1;
+                }
+            }
+            if (pcm) free(pcm);
+        }
+    }
+    if (!decoded) {
+        /* Unsupported format or failed allocation: preserve the original
+         * pass-through behavior so initialization still completes. */
+        MEM32(hdr + 20) = src_len;
+        MEM32(hdr + 36) = dst_len;
+        MEM32(hdr + 4) |= 0x00010000u;
+        fprintf(stderr,
+                "[acm] convert hdr=%08X src=%u dst=%u (fallback, dst_used=%u)\n",
+                (unsigned)hdr, (unsigned)src_len, (unsigned)dst_len,
+                (unsigned)dst_len);
     }
     RET(0u, 3);
 }
@@ -183,8 +304,29 @@ static void x_acmStreamUnprepareHeader(void) {
     RET(0u, 3);
 }
 static void x_acmStreamSize(void) {
-    if (A32(2)) MEM32(A32(2)) = A32(1);
+    uint32_t has = A32(0);
+    uint32_t input = A32(1);
+    uint32_t outptr = A32(2);
+    uint32_t flags = A32(3) & 0xFu;
+    acm_stream *stream = acm_find_stream(has);
+    uint32_t result = input;
+    if (stream && stream->supported) {
+        if (flags & ACM_STREAMSIZEF_DESTINATION)
+            result = (uint32_t)msadpcm_source_size(&stream->fmt, input);
+        else
+            result = (uint32_t)msadpcm_pcm_size_upper(&stream->fmt, input);
+        fprintf(stderr, "[acm] size %s in=%u -> %u\n",
+                (flags & ACM_STREAMSIZEF_DESTINATION) ? "dst->src" : "src->dst",
+                (unsigned)input, (unsigned)result);
+    }
+    if (outptr) MEM32(outptr) = result;
     RET(0u, 4);
+}
+static void x_acmStreamClose(void) {
+    uint32_t has = A32(0);
+    acm_stream *stream = acm_find_stream(has);
+    if (stream) stream->active = 0;
+    RET(0u, 2);
 }
 
 const win32hle_shim win32hle_extra[] = {
@@ -227,5 +369,6 @@ const win32hle_shim win32hle_extra[] = {
     {"acmStreamConvert", x_acmStreamConvert},
     {"acmStreamUnprepareHeader", x_acmStreamUnprepareHeader},
     {"acmStreamSize", x_acmStreamSize},
+    {"acmStreamClose", x_acmStreamClose},
     {NULL, NULL},
 };

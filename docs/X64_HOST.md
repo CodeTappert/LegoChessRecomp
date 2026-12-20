@@ -19,7 +19,7 @@ The tested English 2.06B boot and menus:
 
 - pass the CD/volume check;
 - load all loose `main.z` assets and the UI string table;
-- traverse the startup ADPCM path (currently with stub decode);
+- traverse the startup ADPCM path with native MS ADPCM decoding;
 - create a profile and navigate the 3D main-menu room, Story game map and Story
   game board with injected input;
 - render the logo, menu UI, 3D room objects and story board correctly.
@@ -47,18 +47,18 @@ The CMake host target is cross-platform and builds as
 Verified under Alpine 3.20 (musl), GCC 13.2.1, CMake 3.29.3, SDL2 2.28.5,
 SDL2_ttf 2.20.2 and Mesa 24.0.9 llvmpipe under Xvfb:
 
-- the four CTest runtime tests pass with
+- the four CTest runtime tests and `msadpcm_selftest` pass with
   `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`;
 - `--headless --opengl` with SDL's dummy video/audio drivers boots the
-  user-supplied 2.06B executable and data and runs the startup ACM path;
+  user-supplied 2.06B executable and data and runs the startup ACM path with
+  native MS ADPCM decoding;
 - with Xvfb/GLX, the host creates an OpenGL 4.5 compatibility context, registers
   the native KLib driver at `0x6EA180`, and captures 1280x960 frames;
 - English, German and Italian localized profile screens render correctly.
 
 The only Linux-specific host fix needed so far was changing the renderer's
-debug screenshot/dump paths from `\` to `/`. Full Linux gameplay and audio
-parity have not yet been exercised; they share the audio/gameplay work described
-below.
+debug screenshot/dump paths from `\` to `/`. Full Linux gameplay and the
+remaining MIDI/AVI audio work have not yet been exercised.
 
 ## Native renderer
 
@@ -158,12 +158,13 @@ SDL2_ttf 2.24.0. The runtime is compiled with
 
 ## Current audio/video/input state
 
-- **ACM:** the game's startup sound buffers use a source format of tag 2,
-  mono, 4 bits, at 22050 or 11025 Hz, converting to 16-bit PCM. The current
-  `acmStream*` shims are a bring-up stub: they report full input/output
-  consumption without decoding ADPCM. This lets initialization continue but is
-  not real audio; implement 4-bit ADPCM decoding before treating sound as
-  supported.
+- **ACM:** the game's sound assets are Microsoft ADPCM (tag 2, 4 bits) at 22050
+  or 11025 Hz, converting to 16-bit PCM. The host decodes them itself, handling
+  mono and stereo, full and partial blocks, and the WAVEFORMATEX coefficient
+  table. `acmStreamSize` matches Windows ACM: source mode rounds up to whole
+  blocks, destination mode rounds down. All 164 game ADPCM WAVs decoded
+  byte-for-byte identically with this decoder and Windows ACM (21,407,980 PCM
+  bytes); `msadpcm_selftest` is registered with CTest.
 - **MIDI:** the MIDI output shims currently return `MMSYSERR_NODRIVER`, so the
   game runs without music.
 - **AVI:** movie initialization is accepted but opening/stream reads fail, so
@@ -191,15 +192,17 @@ The initial portable-host validation on Windows x64 produced:
 | `ddraw_selftest` | ok |
 | `dinput_selftest` | ok |
 | `dsound_selftest` | ok |
+| `msadpcm_selftest` (host audio decoder) | ok |
 | `host_selftest` (synthetic PE, message loop, WndProc) | runs; final WM_PAINT DIB-blit pixel check fails |
 | `gdi_selftest` | fails: no host TrueType font found for Arial; also depends on `/tmp` fixture paths |
 | `hle_path_selftest` | fails in `mkdtemp` (POSIX `/tmp` assumptions) |
 | `storage_selftest` | fails: tries to create `C:/tmp/...` |
 
-The four tests registered in CTest remain the runtime smoke tests. The other
-failures are host font/fixture issues, not failures of the based memory model or
-the shim ABI. The four CTest runtime tests also pass on Linux x86-64 (Alpine
-3.20, musl, GCC 13.2.1).
+The four upstream tests registered in CTest remain the runtime smoke tests;
+`msadpcm_selftest` was added for the host's MS ADPCM decoder. The four runtime
+tests and `msadpcm_selftest` also pass on Linux x86-64 (Alpine 3.20, musl, GCC
+13.2.1). The other failures are host font/fixture issues, not failures of the
+based memory model or the shim ABI.
 
 ## Next host steps
 
@@ -207,8 +210,8 @@ the shim ABI. The four CTest runtime tests also pass on Linux x86-64 (Alpine
    chromakey state; validate clipping, alpha/depth ordering and filter fidelity
    across all scenes. The unused legacy software-plugin comparison path can be
    retired.
-2. **Audio:** implement real 4-bit ADPCM decoding, MIDI music output and AVI
-   intro playback.
+2. **Audio:** implement MIDI music output and AVI intro playback. MS ADPCM
+   sound decoding is complete.
 3. **Gameplay and input:** validate chess gameplay, piece movement, save/load
    and full keyboard/mouse behavior; profile creation, menus, camera movement
    and Story game navigation are now exercised.

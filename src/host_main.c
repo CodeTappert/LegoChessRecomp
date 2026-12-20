@@ -31,6 +31,7 @@
 extern const win32hle_shim win32hle_extra[];
 void hle_extra_set_system_language(uint16_t langid);
 void hle_extra_set_click_assist(int enabled);
+void hle_extra_set_engine_entry(uint32_t entry);
 
 #define MAX_PRELOADS 8
 
@@ -369,6 +370,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     fprintf(stderr, "[host] entry 0x%08X\n", recomp_host_entry());
+    hle_extra_set_engine_entry(recomp_host_entry());
     if (opengl) renderer_gl_set_engine_entry(recomp_host_entry());
 
     /* The game loads its renderer DLLs at fixed guest bases (0x10000000 for

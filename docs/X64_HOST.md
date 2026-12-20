@@ -62,9 +62,11 @@ The English lift needs the manual seed `0x00468620`. Stock recovery misses a
 `.data` function pointer to this small registration function, and boot stops at
 `ICALL: unresolved VA 0x00468620`. With the seed, the English module contains
 2,523 functions and 194 recovered seeds. The German and Italian modules lift
-without a manual seed and each contain 2,486 functions. None of the base modules
-has a board-selection click-assist patch; `click_assist` currently affects only
-2.06B.
+without a manual seed and each contain 2,486 functions. The optional
+board-selection click assist is injected into all three base modules as well.
+The host selects the English or German/Italian board globals from the lifted
+entry point. The assist still redirects only source-piece selection; destination
+clicks are not changed.
 
 The base profile screen exposed a depth-order difference. Its texture-256 2D
 backdrop polygons are interleaved with the 3D feather triangles and share their
@@ -258,6 +260,12 @@ MIDI device. The host's built-in default for every optional improvement is off.
 New port-side improvements should be added to this config/CLI toggle surface.
 `LEGOCHESS_CLICK_ASSIST` and `LEGOCHESS_CLICKLOG` remain developer fallbacks
 used only when neither a config key nor a CLI option sets the value.
+`LEGOCHESS_CLICK_ASSIST_TRACE=1` logs engine-specific click-assist decisions.
+The developer input harness also accepts `LEGOCHESS_GL_CLICK_SCRIPT=<file>`,
+which executes `wait`, `move`, `click` and `clicknow` commands (640x480 game
+coordinates) through SDL event injection. It runs after the auto-profile flow
+when `LEGOCHESS_GL_AUTO_PROFILE=1`, otherwise after
+`LEGOCHESS_GL_CLICK_SCRIPT_START_MS` (default 6000 ms).
 
 ## Bring-up findings
 
@@ -338,23 +346,31 @@ used only when neither a config key nor a CLI option sets the value.
   base works. A controlled in-match test confirmed this: a base click at
   `(270,350)` selected piece `0x1D`, the same click deselected it, a torso click
   at `(350,280)` did not select, and the base click at `(350,350)` selected
-  `0x1C`. An optional click assist is now available with `--click-assist` (or
+  `0x1C`. An optional click assist is available with `--click-assist` (or
   `LEGOCHESS_CLICK_ASSIST=1`): it redirects an empty-tile torso click to the
   frontmost friendly piece in the same file within two ranks and reruns the
-  normal selection path. The assist is currently patched into the 2.06B engine
-  only; the 1.0 base engines are not patched yet. The host default is off; the
-  sample launcher config enables it. Pawn-row clicks and destination moves were
-  verified to stay unchanged. The lift driver applies the required call with
-  `tools/click_assist_patch.py`. Actual chess gameplay input, save/load and full
-  keyboard/mouse coverage still need validation.
+  normal selection path. The assist is injected into the 2.06B and all three 1.0
+  base engines; the host selects the matching 2.06B, English or German/Italian
+  board layout from the lifted entry point. The host default is off; the sample
+  launcher config enables it. Pawn-row clicks and destination moves were verified
+  to stay unchanged; the assist does not help choose a destination square behind
+  a tall piece. The lift driver applies the required calls with
+  `tools/click_assist_patch.py`. `LEGOCHESS_CLICK_ASSIST_TRACE=1` logs the
+  engine-specific board state and every redirect for development. A scripted
+  Quick Play torso click at `(350,280)` redirected row 3/col 5 to column 7 and
+  selected piece `0x1C` on Windows for 2.06B and all three base engines; the
+  English base did the same under Linux/Xvfb. Actual chess gameplay input,
+  save/load and full keyboard/mouse coverage still need validation.
 - **Click diagnostics:** `--clicklog <file>`, `click_log` in `legochess.ini`,
   or `LEGOCHESS_CLICKLOG` makes the runtime log raw mouse-button events, the
   button state returned by `GetKeyState`/`GetAsyncKeyState`, raw and transformed
   cursor positions, and candidate board/UI globals with millisecond timestamps.
   F9 marks a failed selection, F10 a successful one; the marker keys are
-  swallowed while logging. The diagnostic log itself does not change targets;
-  the optional click assist is the only host-side target adjustment and is off
-  unless enabled.
+  swallowed while logging. The generic log's board/UI global fields are the
+  2.06B addresses; use `LEGOCHESS_CLICK_ASSIST_TRACE=1` for engine-specific board
+  state on base hosts. The diagnostic log itself does not change targets; the
+  optional click assist is the only host-side target adjustment and is off unless
+  enabled.
 
 ## Upstream self-test results
 
@@ -395,12 +411,14 @@ integration runs described above rather than a data-independent CTest.
 3. **Executable/update/localization support:** the English, German and Italian
    1.0 base executables and the 2.06B international update are supported in
    separate hosts; validate localized/mixed data/executable combinations and
-   investigate the localized-base stale HeapFree pointers. A board-selection
-   click-assist patch for the 1.0 base engines remains open.
+   investigate the localized-base stale HeapFree pointers. The board-selection
+   click assist now covers all host engines; destination-click handling remains
+   open.
 4. **Gameplay and input:** validate chess gameplay, piece movement, save/load
    and full keyboard/mouse behavior; profile creation, menus, camera movement
-   and Story game navigation are now exercised. The click assist is an optional
-   config/CLI toggle and needs broader validation.
+   and Story game navigation are now exercised. The board-selection assist now
+   covers the 2.06B and all three 1.0 base engines; destination-click handling is
+   still unchanged and broader click validation is needed.
 5. **Linux host:** the target builds, renders the localized profile screens and
    localized base rooms, and plays MIDI and startup AVI movies; add a reproducible
    container/CI build and validate full gameplay and audio parity.

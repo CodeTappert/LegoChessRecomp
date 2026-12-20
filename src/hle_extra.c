@@ -22,14 +22,40 @@ void hle_extra_set_system_language(uint16_t langid) {
 /* Port-side click assist. A torso click can land on the empty tile two ranks
  * behind a tall piece. When no piece is selected, find the frontmost friendly
  * piece in the same file that is within two ranks and let the normal selection
- * path run on that square. Destination clicks (p653 != 0) are never touched.
- * Disabled by default; enable with --click-assist or
+ * path run on that square. Destination clicks (selected state != 0) are never
+ * touched. Disabled by default; enable with --click-assist or
  * LEGOCHESS_CLICK_ASSIST=1. */
+typedef struct {
+    uint32_t selected;   /* selected-piece state; non-zero means a move target */
+    uint32_t piece;      /* piece type at the mapped square (0xFFFFFFFF = none) */
+    uint32_t row;        /* mapped board row */
+    uint32_t col;        /* mapped board column */
+    uint32_t board;      /* 8x8 byte piece array */
+    uint32_t index;      /* board index used by the engine for the mapped tile */
+} click_board_layout;
+
+static const click_board_layout g_click_layout_206b = {
+    0x653C44u, 0x4846F4u, 0x6A0340u, 0x6A0344u, 0x5B1AC0u, 0x52EEBCu
+};
+static const click_board_layout g_click_layout_enbase = {
+    0x620AA4u, 0x479F00u, 0x66B920u, 0x66B924u, 0x57E920u, 0x51E210u
+};
+static const click_board_layout g_click_layout_debase = {
+    0x622A44u, 0x47BEC0u, 0x66D8C0u, 0x66D8C4u, 0x5808C0u, 0x5201B0u
+};
+
 static int g_click_assist = -1;
+static uint32_t g_engine_entry;
 void hle_extra_set_click_assist(int enabled) { g_click_assist = enabled; }
+void hle_extra_set_engine_entry(uint32_t entry) { g_engine_entry = entry; }
 static int media_trace(void) {
     static int value = -1;
     if (value < 0) value = getenv("LEGOCHESS_MEDIA_TRACE") ? 1 : 0;
+    return value;
+}
+static int click_trace(void) {
+    static int value = -1;
+    if (value < 0) value = getenv("LEGOCHESS_CLICK_ASSIST_TRACE") ? 1 : 0;
     return value;
 }
 static int click_assist_enabled(void) {
@@ -41,20 +67,40 @@ static int click_assist_enabled(void) {
     }
     return g_click_assist;
 }
+static const click_board_layout *click_assist_layout(void) {
+    switch (g_engine_entry) {
+    case 0x004678C0u: return &g_click_layout_enbase;
+    case 0x00467BD0u: return &g_click_layout_debase;
+    case 0x004712D4u: return &g_click_layout_206b;
+    default: return NULL;
+    }
+}
 int click_assist(void) {
+    const click_board_layout *layout = click_assist_layout();
+    if (click_trace()) {
+        fprintf(stderr, "[click-assist] engine=%08X enabled=%d", g_engine_entry,
+                click_assist_enabled());
+        if (layout) {
+            fprintf(stderr, " selected=%08X piece=%08X row=%u col=%u",
+                    MEM32(layout->selected), MEM32(layout->piece),
+                    MEM32(layout->row), MEM32(layout->col));
+        }
+        fprintf(stderr, "\n");
+    }
     if (!click_assist_enabled()) return 0;
-    if (MEM32(0x653C44) != 0) return 0;
-    if (MEM32(0x4846F4) != 0xFFFFFFFFu) return 0;
-    unsigned row = MEM32(0x6A0340), col = MEM32(0x6A0344);
+    if (!layout) return 0;
+    if (MEM32(layout->selected) != 0) return 0;
+    if (MEM32(layout->piece) != 0xFFFFFFFFu) return 0;
+    unsigned row = MEM32(layout->row), col = MEM32(layout->col);
     if (row >= 8 || col >= 7) return 0;
-    if (MEM8(0x5B1AC0 + row * 8 + col) != 0) return 0;
+    if (MEM8(layout->board + row * 8 + col) != 0) return 0;
 
     /* The player's side is the one occupying the near (high-column) ranks. */
     int player_high = -1;
     for (int c = 7; c >= 0 && player_high < 0; --c) {
         int high = 0, low = 0;
         for (int r = 0; r < 8; ++r) {
-            unsigned p = MEM8(0x5B1AC0 + r * 8 + c);
+            unsigned p = MEM8(layout->board + r * 8 + c);
             if (!p) continue;
             if (p > 0x10u) ++high; else ++low;
         }
@@ -63,12 +109,15 @@ int click_assist(void) {
     if (player_high < 0) return 0;
 
     for (int c = 7; c > (int)col; --c) {
-        unsigned p = MEM8(0x5B1AC0 + row * 8 + c);
+        unsigned p = MEM8(layout->board + row * 8 + c);
         if (!p) continue;
         if (c - (int)col > 2) continue;
         if ((p > 0x10u) != (player_high != 0)) return 0;
-        MEM32(0x6A0344) = (uint32_t)c;
-        MEM32(0x52EEBC) = row * 8 + (7 - c);
+        MEM32(layout->col) = (uint32_t)c;
+        MEM32(layout->index) = row * 8 + (7 - c);
+        if (click_trace())
+            fprintf(stderr, "[click-assist] redirect row=%u col=%u -> col=%d\n",
+                    row, col, c);
         return 1;
     }
     return 0;

@@ -62,14 +62,20 @@ generated code live in ignored `game/` and `work/` directories.
   sequence and a swapped-in advisor CRAM clip; the English base and localized
   German base hosts decoded their `lmi.avi` intros; the Linux host rendered movie
   frames under Xvfb. A captured host-audio mix confirmed the movie soundtrack is
-  played. FFmpeg is an optional
-  build dependency; without it the host still builds and skips AVI movies.
+  played. FFmpeg is an optional build dependency; without it the host still
+  builds and skips AVI movies.
+- **Click assist covers all engines:** the optional piece-body selection assist
+  is injected into the 2.06B and all three 1.0 base lifts. It redirects an
+  empty-tile torso click to the frontmost friendly piece in the same file within
+  two ranks; destination clicks remain unchanged. Scripted Quick Play board
+  clicks validated the redirect and piece selection on Windows for 2.06B and all
+  three base engines, and on the English base host under Linux/Xvfb. The host
+  default stays off; the sample launcher config enables it.
 - **Still in progress:** end-to-end validation of story/advisor movie playback
-  during live gameplay, full chess gameplay and save/load validation, a
-  board-selection click-assist patch for the 1.0 base engines, and a
-  console-less release build remain. Port-side improvements are exposed through
-  launcher/config toggles; the optional click assist and native MIDI backend are
-  examples.
+  during live gameplay, full chess gameplay and save/load validation, improved
+  destination-square click handling, and a console-less release build remain.
+  Port-side improvements are exposed through launcher/config toggles; the
+  optional click assist and native MIDI backend are examples.
 - The default code target for all three languages is the official 2.06B
   executable; each supported 1.0 language also has its own lifted executable and
   host build. 2.06B is international and installs the same executable for every
@@ -233,9 +239,10 @@ python tools/lift_game.py --exe "work/en/original/2.06b/Lego Chess.exe" `
 The tool writes a `recomp_manifest.json` next to the generated C listing the
 source hash, function count and automatically recovered entry points. It also
 post-processes the generated C to call the host's optional click assist at the
-board-selection site; the assist is a config/CLI toggle (the host's built-in
-default is off; see the launcher section). Link the generated engine module into
-the host by pointing CMake at its output directory:
+board-selection site of the 2.06B and 1.0 base engines; the assist is a
+config/CLI toggle (the host's built-in default is off; see the launcher section).
+Link the generated engine module into the host by pointing CMake at its output
+directory:
 
 ```powershell
 cmake -S . -B build/host-x64 -G Ninja `
@@ -326,9 +333,11 @@ were validated on Windows; the German and Italian base profile screens, profile
 creation and 3D rooms were validated against their base-only localized data.
 The German and Italian 1.0 engines pass two stale pointers to `HeapFree` during
 the profile-to-room transition. The host validates heap headers before freeing and
-ignores those pointers (logging them); the rooms still render. A clean
-explanation for the engine's stale pointers, longer gameplay validation and a
-board-selection click-assist patch for all 1.0 base engines remain open.
+ignores those pointers (logging them); the rooms still render. The optional
+board-selection click assist is injected into all three base lifts and uses the
+matching English or German/Italian board layout selected from the engine entry
+point. A clean explanation for the engine's stale pointers and longer gameplay
+validation remain open; destination clicks still use the original hit test.
 
 `--language` accepts `en`, `de` or `it`; `--langid` accepts any 16-bit Windows
 LANGID (for example `0x0407`). If neither option is given, the host reads
@@ -442,9 +451,17 @@ Optional features are exposed as toggles here.
 
 Developer-only test switches, not launcher configuration: `LEGOCHESS_GL_TEST_HIDDEN=1`
 hides the OpenGL window for automated runs; `LEGOCHESS_MEDIA_SKIP=1` makes AVI
-opens fail so the startup movies are skipped; and
-`LEGOCHESS_GL_AUTO_MOVIE_WAIT_MS` adjusts how long the auto-profile harness waits
-for the startup AVI sequence before injecting input.
+opens fail so the startup movies are skipped; `LEGOCHESS_GL_AUTO_MOVIE_WAIT_MS`
+adjusts how long the auto-profile harness waits for the startup AVI sequence
+before injecting input; `LEGOCHESS_CLICK_ASSIST_TRACE=1` logs each click-assist
+decision and the engine-specific board state; and
+`LEGOCHESS_GL_CLICK_SCRIPT=<file>` runs a developer wait/click/clicknow/move
+script (coordinates in the 640x480 game space) through SDL input injection. With
+`LEGOCHESS_GL_AUTO_PROFILE=1` the script starts after the auto profile flow
+enters the room; otherwise it starts after
+`LEGOCHESS_GL_CLICK_SCRIPT_START_MS` (default 6000 ms). The board/UI global
+fields in the generic `--clicklog` stream are the 2.06B addresses; use
+`LEGOCHESS_CLICK_ASSIST_TRACE` for engine-specific board state on base hosts.
 
 ### Current limitations
 
@@ -468,18 +485,19 @@ for the startup AVI sequence before injecting input.
   clicking the base selects the piece. In-match testing confirmed this (a base
   click selected piece `0x1D`; a torso click on the neighboring tall piece left
   it unselected; that piece's base click selected `0x1C`). An optional
-  piece-body selection assist is available: `--click-assist` (or
-  `LEGOCHESS_CLICK_ASSIST=1`) redirects an empty-tile torso click to the
-  frontmost friendly piece in the same file within two ranks. The host default
-  is off; the sample `legochess.ini` enables it. Pawn selection and destination
-  clicks are unchanged.
+  piece-body selection assist is available on the 2.06B and all three 1.0 base
+  hosts: `--click-assist` (or `LEGOCHESS_CLICK_ASSIST=1`) redirects an
+  empty-tile torso click to the frontmost friendly piece in the same file within
+  two ranks. The host default is off; the sample `legochess.ini` enables it.
+  Pawn selection and destination clicks are unchanged, so the assist only helps
+  select the source piece; target squares behind tall pieces still use the
+  original hit test.
 - The 2.06B host uses the official 2.06B international executable. The English,
   German and Italian 1.0 base executables can also be lifted and run in separate
-  hosts (see [Base 1.0 host](#base-10-host)). The base lifts have no
-  board-selection click-assist patch, so `click_assist` currently affects only
-  2.06B. The German and Italian base engines pass two stale `HeapFree` pointers
-  at the profile-to-room transition; the host now safely ignores invalid heap
-  pointers and logs them.
+  hosts (see [Base 1.0 host](#base-10-host)). The base lifts also carry the
+  optional board-selection click assist. The German and Italian base engines pass
+  two stale `HeapFree` pointers at the profile-to-room transition; the host now
+  safely ignores invalid heap pointers and logs them.
 - Click diagnostics: pass `--clicklog <file>`, set `click_log` in
   `legochess.ini`, or set `LEGOCHESS_CLICKLOG` to write raw mouse-button events,
   the button state seen by the game's `GetKeyState`/`GetAsyncKeyState` calls, raw

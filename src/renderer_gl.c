@@ -963,6 +963,79 @@ static void auto_push_button(int x, int y, int down) {
     SDL_PushEvent(&e);
 }
 
+/* Developer-only input script runner.  The format matches the old manual
+ * click tests: wait <ms>, click <x> <y>, clicknow <x> <y>, move <x> <y>, with
+ * coordinates in the game's 640x480 space.  It is started after the automatic
+ * profile flow has entered the room. */
+static void auto_run_click_script(void) {
+    const char *path = getenv("LEGOCHESS_GL_CLICK_SCRIPT");
+    if (!path || !*path) return;
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        fprintf(stderr, "[auto] cannot open click script %s\n", path);
+        return;
+    }
+    fprintf(stderr, "[auto] click script: %s\n", path);
+    char line[256];
+    int line_no = 0;
+    while (fgets(line, sizeof line, f)) {
+        ++line_no;
+        char *comment = strchr(line, '#');
+        if (comment) *comment = '\0';
+        char *p = line;
+        while (*p == ' ' || *p == '\t') ++p;
+        char command[24];
+        if (sscanf(p, "%23s", command) != 1) continue;
+        int a = 0, b = 0;
+        if (!strcmp(command, "wait")) {
+            if (sscanf(p, "%*23s %d", &a) != 1 || a < 0) {
+                fprintf(stderr, "[auto] script line %d: bad wait\n", line_no);
+                continue;
+            }
+            fprintf(stderr, "[auto] script wait %d (frame %u)\n", a,
+                    (unsigned)g_frame_number);
+            SDL_Delay((Uint32)a);
+        } else if (!strcmp(command, "move")) {
+            if (sscanf(p, "%*23s %d %d", &a, &b) != 2) {
+                fprintf(stderr, "[auto] script line %d: bad move\n", line_no);
+                continue;
+            }
+            int x, y;
+            auto_map_point(a, b, &x, &y);
+            fprintf(stderr, "[auto] script move at %d,%d (game %d,%d, frame %u)\n",
+                    x, y, a, b, (unsigned)g_frame_number);
+            auto_push_motion(x, y);
+        } else if (!strcmp(command, "click") || !strcmp(command, "clicknow")) {
+            if (sscanf(p, "%*23s %d %d", &a, &b) != 2) {
+                fprintf(stderr, "[auto] script line %d: bad click\n", line_no);
+                continue;
+            }
+            int x, y;
+            auto_map_point(a, b, &x, &y);
+            fprintf(stderr, "[auto] script %s at %d,%d (game %d,%d, frame %u)\n",
+                    command, x, y, a, b, (unsigned)g_frame_number);
+            auto_push_motion(x, y);
+            if (!strcmp(command, "clicknow")) {
+                auto_push_button(x, y, 1);
+                SDL_Delay(100);
+                auto_push_button(x, y, 0);
+                SDL_Delay(50);
+            } else {
+                SDL_Delay(250);
+                auto_push_button(x, y, 1);
+                SDL_Delay(150);
+                auto_push_button(x, y, 0);
+                SDL_Delay(250);
+            }
+        } else {
+            fprintf(stderr, "[auto] script line %d: unknown command %s\n",
+                    line_no, command);
+        }
+    }
+    fclose(f);
+    fprintf(stderr, "[auto] click script done\n");
+}
+
 static int SDLCALL auto_profile_thread(void *data) {
     int x, y;
     (void)data;
@@ -1026,7 +1099,10 @@ static int SDLCALL auto_profile_thread(void *data) {
     auto_push_button(x, y, 0);
     SDL_Delay(2500);
 
-    if (getenv("LEGOCHESS_GL_AUTO_ROOM") || getenv("LEGOCHESS_GL_AUTO_STORY")) {
+    if (getenv("LEGOCHESS_GL_CLICK_SCRIPT")) {
+        fprintf(stderr, "[auto] thread: profile entered, running click script\n");
+        auto_run_click_script();
+    } else if (getenv("LEGOCHESS_GL_AUTO_ROOM") || getenv("LEGOCHESS_GL_AUTO_STORY")) {
         const char *env_x = getenv("LEGOCHESS_GL_AUTO_ROOM_END_X");
         const char *env_y = getenv("LEGOCHESS_GL_AUTO_ROOM_END_Y");
         int start_x = 563, start_y = 401;
@@ -1104,12 +1180,27 @@ static int SDLCALL auto_profile_thread(void *data) {
     return 0;
 }
 
+static int SDLCALL auto_script_thread(void *data) {
+    (void)data;
+    const char *delay_env = getenv("LEGOCHESS_GL_CLICK_SCRIPT_START_MS");
+    Uint32 delay = delay_env ? (Uint32)strtoul(delay_env, NULL, 0) : 6000u;
+    SDL_Delay(delay);
+    auto_run_click_script();
+    return 0;
+}
+
 static void gl_auto_input_start(void) {
     SDL_Thread *thread;
-    if (g_auto_thread_started || !getenv("LEGOCHESS_GL_AUTO_PROFILE")) return;
-    g_auto_thread_started = 1;
-    thread = SDL_CreateThread(auto_profile_thread, "auto-profile", NULL);
-    if (thread) SDL_DetachThread(thread);
+    if (g_auto_thread_started) return;
+    if (getenv("LEGOCHESS_GL_AUTO_PROFILE")) {
+        g_auto_thread_started = 1;
+        thread = SDL_CreateThread(auto_profile_thread, "auto-profile", NULL);
+        if (thread) SDL_DetachThread(thread);
+    } else if (getenv("LEGOCHESS_GL_CLICK_SCRIPT")) {
+        g_auto_thread_started = 1;
+        thread = SDL_CreateThread(auto_script_thread, "auto-script", NULL);
+        if (thread) SDL_DetachThread(thread);
+    }
 }
 
 static int movie_trace(void) {

@@ -5,8 +5,13 @@ The native host supplies ``click_assist()`` in ``src/hle_extra.c``.  The board
 selection call in the lifted executable is the only place that needs to call
 it: after the game has mapped the pointer to a board tile, but before the
 normal selection routine runs.  This post-processing step is idempotent and is
-run by ``tools/lift_game.py`` on every generated module; modules without the
-board-selection call site are left untouched.
+run by ``tools/lift_game.py`` on every generated module; modules without a
+known board-selection call site are left untouched.
+
+The 2.06B update and the three 1.0 base engines have independent board code and
+therefore different selection-call sites.  The host picks the matching board
+globals from the lifted entry point, while this tool only injects the call and
+the engine-specific re-entry label.
 """
 
 from __future__ import annotations
@@ -14,13 +19,45 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
-CALL_MARKER = "RECOMP_CALL(sub_004104F0); /* 0x00411052: call 0x4104f0 */"
-LABEL = "L_00411050:"
-PUSH = "    PUSH32(esp, 0);"
-CALL = "    if (click_assist()) goto L_00410FAF;"
 PROTOTYPE = "extern int click_assist(void);"
+PUSH = "    PUSH32(esp, 0);"
+
+
+@dataclass(frozen=True)
+class ClickAssistSite:
+    name: str
+    marker: str
+    label: str
+    call: str
+    jump_label: str
+
+
+SITES = (
+    ClickAssistSite(
+        "2.06B update",
+        "RECOMP_CALL(sub_004104F0); /* 0x00411052: call 0x4104f0 */",
+        "L_00411050:",
+        "    if (click_assist()) goto L_00410FAF;",
+        "L_00410FAF:",
+    ),
+    ClickAssistSite(
+        "English 1.0 base",
+        "RECOMP_CALL(sub_0040E490); /* 0x0040F39A: call 0x40e490 */",
+        "L_0040F398:",
+        "    if (click_assist()) goto L_0040F306;",
+        "L_0040F306:",
+    ),
+    ClickAssistSite(
+        "German/Italian 1.0 base",
+        "RECOMP_CALL(sub_0040E4C0); /* 0x0040F3D3: call 0x40e4c0 */",
+        "L_0040F3D1:",
+        "    if (click_assist()) goto L_0040F336;",
+        "L_0040F336:",
+    ),
+)
 
 
 class ClickAssistPatchError(RuntimeError):
@@ -28,7 +65,7 @@ class ClickAssistPatchError(RuntimeError):
 
 
 def patch_generated_click_assist(out_dir: Path) -> list[Path]:
-    """Patch every generated C file in *out_dir* that holds the board call.
+    """Patch every generated C file in *out_dir* that holds a board call.
 
     Returns the files that were modified.  Running it again is a no-op.
     """
@@ -39,7 +76,8 @@ def patch_generated_click_assist(out_dir: Path) -> list[Path]:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise ClickAssistPatchError(f"{path}: not UTF-8 generated C") from exc
-        if CALL_MARKER not in text:
+        sites = [site for site in SITES if site.marker in text]
+        if not sites:
             continue
         newline = "\r\n" if b"\r\n" in raw[:4096] else "\n"
         changed = False
@@ -59,13 +97,21 @@ def patch_generated_click_assist(out_dir: Path) -> list[Path]:
             )
             changed = True
 
-        if CALL not in text:
-            needle = LABEL + newline + PUSH
+        for site in sites:
+            if site.call in text:
+                continue
+            if site.jump_label not in text:
+                raise ClickAssistPatchError(
+                    f"{path}: {site.name} site present but {site.jump_label} is missing"
+                )
+            needle = site.label + newline + PUSH
             if needle not in text:
                 raise ClickAssistPatchError(
-                    f"{path}: board call present but L_00411050 / push sequence missing"
+                    f"{path}: {site.name} call present but {site.label} / push sequence missing"
                 )
-            text = text.replace(needle, LABEL + newline + CALL + newline + PUSH, 1)
+            text = text.replace(
+                needle, site.label + newline + site.call + newline + PUSH, 1
+            )
             changed = True
 
         if changed:

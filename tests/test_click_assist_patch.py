@@ -8,7 +8,7 @@ TOOLS_DIR = REPO_ROOT / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from click_assist_patch import patch_generated_click_assist
+from click_assist_patch import SITES, patch_generated_click_assist
 
 
 FIXTURE_LF = (
@@ -16,11 +16,26 @@ FIXTURE_LF = (
     "\n"
     "void sub_00401000(void) {\n"
     "}\n"
+    "L_00410FAF:\n"
     "L_00411050:\n"
     "    PUSH32(esp, 0); /* 0x00411050: push 0 */\n"
     "    RECOMP_CALL(sub_004104F0); /* 0x00411052: call 0x4104f0 */\n"
     "    RECOMP_FLAGS_IN();\n"
 )
+
+
+def site_fixture(site):
+    return (
+        "#include <string.h>\n"
+        "\n"
+        "void sub_00401000(void) {\n"
+        "}\n"
+        f"{site.jump_label}\n"
+        f"{site.label}\n"
+        "    PUSH32(esp, 0); /* push 0 */\n"
+        f"    {site.marker}\n"
+        "    RECOMP_FLAGS_IN();\n"
+    )
 
 
 class ClickAssistPatchTests(unittest.TestCase):
@@ -57,6 +72,23 @@ class ClickAssistPatchTests(unittest.TestCase):
                 patched,
             )
             self.assertNotIn(b"L_00411050:\n", patched)
+
+    def test_patches_all_supported_engine_sites(self):
+        for site in SITES:
+            with self.subTest(site=site.name):
+                with tempfile.TemporaryDirectory() as temp:
+                    out = Path(temp)
+                    source = out / "recomp_0000.c"
+                    source.write_bytes(site_fixture(site).encode("utf-8"))
+
+                    self.assertEqual(patch_generated_click_assist(out), [source])
+                    text = source.read_bytes().decode("utf-8")
+                    self.assertEqual(text.count(site.call), 1)
+                    self.assertIn(
+                        site.label + "\n" + site.call + "\n" + "    PUSH32(esp, 0);",
+                        text,
+                    )
+                    self.assertEqual(patch_generated_click_assist(out), [])
 
     def test_leaves_modules_without_the_board_call_alone(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -56,6 +56,60 @@ find_package(SDL2_ttf CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 find_package(OpenGL REQUIRED)
 
+# Optional FFmpeg support for AVI movie decoding.  Point LEGOCHESS_FFMPEG_ROOT
+# at a shared or static FFmpeg development prefix (include/, lib/, bin/ on
+# Windows).  The host still builds and plays without it, but skips AVI movies.
+option(LEGOCHESS_WITH_FFMPEG "Link FFmpeg for AVI movie playback when available" ON)
+set(LEGOCHESS_FFMPEG_ROOT "" CACHE PATH
+    "FFmpeg development prefix containing include/, lib/ and bin/")
+set(LEGOCHESS_FFMPEG_FOUND FALSE)
+set(LEGOCHESS_FFMPEG_INCLUDE_DIRS "")
+set(LEGOCHESS_FFMPEG_LINK_LIBS "")
+set(LEGOCHESS_FFMPEG_BIN_DIR "")
+if(LEGOCHESS_WITH_FFMPEG)
+if(LEGOCHESS_FFMPEG_ROOT)
+    set(_ffmpeg_hint "${LEGOCHESS_FFMPEG_ROOT}")
+else()
+    set(_ffmpeg_hint "")
+endif()
+find_path(LEGOCHESS_FFMPEG_INCLUDE_DIR NAMES libavformat/avformat.h
+    HINTS "${_ffmpeg_hint}/include")
+find_library(LEGOCHESS_FFMPEG_AVFORMAT NAMES libavformat avformat
+    HINTS "${_ffmpeg_hint}/lib")
+find_library(LEGOCHESS_FFMPEG_AVCODEC NAMES libavcodec avcodec
+    HINTS "${_ffmpeg_hint}/lib")
+find_library(LEGOCHESS_FFMPEG_AVUTIL NAMES libavutil avutil
+    HINTS "${_ffmpeg_hint}/lib")
+find_library(LEGOCHESS_FFMPEG_SWSCALE NAMES libswscale swscale
+    HINTS "${_ffmpeg_hint}/lib")
+find_library(LEGOCHESS_FFMPEG_SWRESAMPLE NAMES libswresample swresample
+    HINTS "${_ffmpeg_hint}/lib")
+if(LEGOCHESS_FFMPEG_INCLUDE_DIR AND LEGOCHESS_FFMPEG_AVFORMAT AND
+   LEGOCHESS_FFMPEG_AVCODEC AND LEGOCHESS_FFMPEG_AVUTIL AND
+   LEGOCHESS_FFMPEG_SWSCALE AND LEGOCHESS_FFMPEG_SWRESAMPLE)
+    set(LEGOCHESS_FFMPEG_FOUND TRUE)
+    set(LEGOCHESS_FFMPEG_INCLUDE_DIRS "${LEGOCHESS_FFMPEG_INCLUDE_DIR}")
+    set(LEGOCHESS_FFMPEG_LINK_LIBS
+        "${LEGOCHESS_FFMPEG_AVFORMAT}"
+        "${LEGOCHESS_FFMPEG_AVCODEC}"
+        "${LEGOCHESS_FFMPEG_SWSCALE}"
+        "${LEGOCHESS_FFMPEG_SWRESAMPLE}"
+        "${LEGOCHESS_FFMPEG_AVUTIL}"
+    )
+    get_filename_component(_ffmpeg_lib_dir
+        "${LEGOCHESS_FFMPEG_AVFORMAT}" DIRECTORY)
+    get_filename_component(_ffmpeg_prefix "${_ffmpeg_lib_dir}" DIRECTORY)
+    if(EXISTS "${_ffmpeg_prefix}/bin")
+        set(LEGOCHESS_FFMPEG_BIN_DIR "${_ffmpeg_prefix}/bin")
+    endif()
+    message(STATUS "LEGOCHESS FFmpeg enabled: ${LEGOCHESS_FFMPEG_INCLUDE_DIR}")
+else()
+    message(STATUS "LEGOCHESS FFmpeg not found; AVI movie playback will be stubbed")
+endif()
+else()
+    message(STATUS "LEGOCHESS FFmpeg disabled by LEGOCHESS_WITH_FFMPEG")
+endif()
+
 # win32hle includes both <SDL.h> and <SDL2/SDL.h>, and <SDL_ttf.h> and
 # <SDL2/SDL_ttf.h>. SDL's imported targets expose the SDL2 subdirectory; add
 # the parent include directory too for the <SDL2/...> spellings.
@@ -223,6 +277,7 @@ if(LEGOCHESS_RECOMP_DIR)
         src/host_main.c
         src/host_config.c
         src/hle_extra.c
+        src/avi_host.c
         src/midi_host.c
         src/midi_soft.c
         src/msadpcm.c
@@ -232,6 +287,13 @@ if(LEGOCHESS_RECOMP_DIR)
     )
     target_include_directories(legochess_recomp PRIVATE ${LEGOCHESS_RECOMP_DIRS})
     target_link_libraries(legochess_recomp PRIVATE pcrecomp_hle OpenGL::GL)
+    if(LEGOCHESS_FFMPEG_FOUND)
+        target_compile_definitions(legochess_recomp PRIVATE LEGOCHESS_HAVE_FFMPEG=1)
+        target_include_directories(legochess_recomp PRIVATE
+            ${LEGOCHESS_FFMPEG_INCLUDE_DIRS})
+        target_link_libraries(legochess_recomp PRIVATE
+            ${LEGOCHESS_FFMPEG_LINK_LIBS})
+    endif()
 
     if(WIN32)
         add_custom_command(TARGET legochess_recomp POST_BUILD
@@ -240,5 +302,27 @@ if(LEGOCHESS_RECOMP_DIR)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "$<TARGET_FILE:SDL2_ttf::SDL2_ttf>" "$<TARGET_FILE_DIR:legochess_recomp>"
         )
+        if(LEGOCHESS_FFMPEG_FOUND AND LEGOCHESS_FFMPEG_BIN_DIR)
+            file(GLOB _ffmpeg_dlls
+                "${LEGOCHESS_FFMPEG_BIN_DIR}/avcodec-*.dll"
+                "${LEGOCHESS_FFMPEG_BIN_DIR}/avformat-*.dll"
+                "${LEGOCHESS_FFMPEG_BIN_DIR}/avutil-*.dll"
+                "${LEGOCHESS_FFMPEG_BIN_DIR}/swscale-*.dll"
+                "${LEGOCHESS_FFMPEG_BIN_DIR}/swresample-*.dll"
+            )
+            foreach(_ffmpeg_dll IN LISTS _ffmpeg_dlls)
+                add_custom_command(TARGET legochess_recomp POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${_ffmpeg_dll}" "$<TARGET_FILE_DIR:legochess_recomp>"
+                )
+            endforeach()
+            if(EXISTS "${LEGOCHESS_FFMPEG_ROOT}/LICENSE.txt")
+                add_custom_command(TARGET legochess_recomp POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${LEGOCHESS_FFMPEG_ROOT}/LICENSE.txt"
+                        "$<TARGET_FILE_DIR:legochess_recomp>"
+                )
+            endif()
+        endif()
     endif()
 endif()

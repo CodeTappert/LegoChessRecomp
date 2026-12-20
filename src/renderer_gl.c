@@ -28,6 +28,9 @@
 #ifndef GL_CLAMP_TO_EDGE
 #define GL_CLAMP_TO_EDGE 0x812F
 #endif
+#ifndef GL_BGRA
+#define GL_BGRA 0x80E1
+#endif
 
 #ifndef WM_MOUSEMOVE
 #define WM_MOUSEMOVE 0x0200
@@ -73,6 +76,9 @@ static GLuint g_gl_textures[GL_MAX_RENDER_TEXTURES];
 static uint8_t g_gl_texture_has_alpha[GL_MAX_RENDER_TEXTURES];
 static int g_drawable_w, g_drawable_h;
 static uint32_t g_frame_number;
+static volatile uint32_t g_movie_first_ms;
+static volatile uint32_t g_movie_last_ms;
+static volatile int g_movie_seen;
 static GLenum g_depth_func = GL_LEQUAL;
 static int g_registered;
 static int g_active;
@@ -256,6 +262,10 @@ int renderer_gl_init_display(void) {
         return -1;
     }
     SDL_GL_SetSwapInterval(1);
+    if (getenv("LEGOCHESS_GL_TEST_HIDDEN")) {
+        SDL_HideWindow(g_window);
+        fprintf(stderr, "[gl] test window hidden\n");
+    }
 
     g_gl_ready = 1;
     {
@@ -955,6 +965,19 @@ static int SDLCALL auto_profile_thread(void *data) {
 
     fprintf(stderr, "[auto] thread: waiting for the profile screen\n");
     SDL_Delay(3000);
+    /* The startup intro movies run for about 55 seconds before the profile
+     * screen.  Do not start clicking through them.  The default wait is the
+     * tested lmi + krisalis + intro sequence; a dev can shorten or lengthen it
+     * with LEGOCHESS_GL_AUTO_MOVIE_WAIT_MS.  With movies skipped (or a build
+     * without FFmpeg) g_movie_seen stays 0. */
+    if (g_movie_seen) {
+        const char *wait_env = getenv("LEGOCHESS_GL_AUTO_MOVIE_WAIT_MS");
+        uint32_t wait_ms = wait_env ? (uint32_t)strtoul(wait_env, NULL, 0) : 65000u;
+        while (hle_ticks_ms() - g_movie_first_ms < wait_ms) SDL_Delay(100);
+        while (hle_ticks_ms() - g_movie_last_ms < 1000) SDL_Delay(100);
+        fprintf(stderr, "[auto] thread: startup movies finished (frame %u)\n",
+                (unsigned)g_frame_number);
+    }
 
     auto_map_point(320, 225, &x, &y);
     fprintf(stderr, "[auto] thread: click name field at %d,%d\n", x, y);
@@ -1085,6 +1108,123 @@ static void gl_auto_input_start(void) {
     if (thread) SDL_DetachThread(thread);
 }
 
+static int movie_trace(void) {
+    static int value = -1;
+    if (value < 0) value = getenv("LEGOCHESS_MEDIA_TRACE") ? 1 : 0;
+    return value;
+}
+
+/* KLib driver slot 0x8C: draw a packed DIB movie frame at a destination RECT.
+ * The retail software driver passes these to DrawDibDraw (an HDC plus a packed
+ * DIB), so the host receives (movie context, packed DIB, destination RECT).
+ * We ignore the HDC argument and draw the DIB into the OpenGL back buffer; the
+ * movie loop calls slot 0x20 immediately afterwards to present the frame. */
+static void gl_draw_movie_frame(uint32_t context, uint32_t dib_va,
+                                uint32_t rect_va) {
+    uint32_t bi_size;
+    int32_t width, height_stored;
+    int height, topdown;
+    uint16_t bitcount;
+    uint32_t compression;
+    int32_t left, top, right, bottom;
+    const uint8_t *pixels;
+    static GLuint movie_texture;
+    static int movie_trace_count;
+    static int warned_format;
+    GLboolean depth_was, blend_was, cull_was, texture_was;
+    GLint previous_texture = 0, previous_align = 4;
+
+    if (!g_gl_ready || !dib_va || !rect_va) return;
+    if (!g_movie_seen) g_movie_first_ms = hle_ticks_ms();
+    g_movie_last_ms = hle_ticks_ms();
+    g_movie_seen = 1;
+    bi_size = MEM32(dib_va + 0);
+    width = (int32_t)MEM32(dib_va + 4);
+    height_stored = (int32_t)MEM32(dib_va + 8);
+    bitcount = MEM16(dib_va + 14);
+    compression = MEM32(dib_va + 16);
+    left = (int32_t)MEM32(rect_va + 0);
+    top = (int32_t)MEM32(rect_va + 4);
+    right = (int32_t)MEM32(rect_va + 8);
+    bottom = (int32_t)MEM32(rect_va + 12);
+    (void)context;
+
+    if (width <= 0 || height_stored == 0 || bi_size < 40 ||
+        bitcount != 32 || compression != 0) {
+        if (!warned_format++) {
+            fprintf(stderr,
+                    "[gl] unsupported movie DIB: %dx%d bitcount=%u compression=%u "
+                    "hdr=%u rect=%d,%d,%d,%d\n",
+                    (int)width, (int)height_stored, (unsigned)bitcount,
+                    (unsigned)compression, (unsigned)bi_size,
+                    (int)left, (int)top, (int)right, (int)bottom);
+        }
+        return;
+    }
+    height = height_stored < 0 ? -height_stored : height_stored;
+    topdown = height_stored < 0;
+    pixels = (const uint8_t *)hle_ptr(dib_va + bi_size);
+    if (!pixels) return;
+
+    if (movie_trace() && (movie_trace_count < 3 ||
+                          (movie_trace_count % 120) == 0)) {
+        fprintf(stderr,
+                "[gl] movie draw: %dx%d topdown=%d rect=%d,%d-%d,%d frame=%u\n",
+                (int)width, height, topdown, (int)left, (int)top,
+                (int)right, (int)bottom, (unsigned)g_frame_number);
+    }
+    ++movie_trace_count;
+
+    depth_was = glIsEnabled(GL_DEPTH_TEST);
+    blend_was = glIsEnabled(GL_BLEND);
+    cull_was = glIsEnabled(GL_CULL_FACE);
+    texture_was = glIsEnabled(GL_TEXTURE_2D);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous_texture);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &previous_align);
+
+    if (!movie_texture) {
+        glGenTextures(1, &movie_texture);
+        if (!movie_texture) return;
+    }
+    glBindTexture(GL_TEXTURE_2D, movie_texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_BGRA,
+                 GL_UNSIGNED_BYTE, pixels);
+
+    gl_update_view();
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_TEXTURE_2D);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glBindTexture(GL_TEXTURE_2D, movie_texture);
+
+    glBegin(GL_QUADS);
+    if (topdown) {
+        glTexCoord2f(0.0f, 0.0f); glVertex2f((float)left, (float)top);
+        glTexCoord2f(1.0f, 0.0f); glVertex2f((float)right, (float)top);
+        glTexCoord2f(1.0f, 1.0f); glVertex2f((float)right, (float)bottom);
+        glTexCoord2f(0.0f, 1.0f); glVertex2f((float)left, (float)bottom);
+    } else {
+        glTexCoord2f(0.0f, 1.0f); glVertex2f((float)left, (float)top);
+        glTexCoord2f(1.0f, 1.0f); glVertex2f((float)right, (float)top);
+        glTexCoord2f(1.0f, 0.0f); glVertex2f((float)right, (float)bottom);
+        glTexCoord2f(0.0f, 0.0f); glVertex2f((float)left, (float)bottom);
+    }
+    glEnd();
+
+    glBindTexture(GL_TEXTURE_2D, (GLuint)previous_texture);
+    if (texture_was) glEnable(GL_TEXTURE_2D); else glDisable(GL_TEXTURE_2D);
+    if (cull_was) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+    if (blend_was) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+    if (depth_was) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, previous_align);
+}
+
 static void gl_slot_dispatch(int index) {
     uint32_t args[4];
     uint32_t offset = (uint32_t)index * 4u;
@@ -1205,6 +1345,9 @@ static void gl_slot_dispatch(int index) {
             break;
         case 0x74:
             gl_draw_triangle(args[0]);
+            break;
+        case 0x8C:
+            gl_draw_movie_frame(args[0], args[1], args[2]);
             break;
         default:
             if (offset >= 0x54 && offset <= 0x70) {

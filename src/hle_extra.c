@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "avi_host.h"
 #include "msadpcm.h"
 #include "midi_host.h"
 #include "win32hle.h"
@@ -139,67 +140,67 @@ static void x_GetVolumeInformationA(void) {
     RET(1u, 8);
 }
 
-/* AVI movie playback: defer real video support. Initialization succeeds, but
- * every attempt to open a movie or stream fails, which the engine treats as
- * "no intro". */
-#define AVIERR_FILECANTOPEN 0x80044000u
-
-static void x_AVIFileInit(void) { RET(0, 0); }
-static void x_AVIFileExit(void) { RET(0, 0); }
+/* AVI movie playback: the engine uses AVIFile/AVIStream for the file and
+ * stream handles, AVIStreamRead for PCM audio, AVIStreamGetFrame for video
+ * frames, and the KLib movie draw slot for presentation.  The FFmpeg-backed
+ * implementation is in avi_host.c; it degrades to the old "no movie" behavior
+ * if the host was built without FFmpeg. */
+static void x_AVIFileInit(void) { avi_hle_init(); RET(0, 0); }
+static void x_AVIFileExit(void) { avi_hle_exit(); RET(0, 0); }
 static void x_AVIFileOpenA(void) {
     if (media_trace())
         fprintf(stderr, "[media] AVIFileOpenA(file=\"%s\", flags=0x%X)\n",
                 ASTR(1) ? ASTR(1) : "", (unsigned)A32(2));
-    if (A32(0)) MEM32(A32(0)) = 0;
-    RET(AVIERR_FILECANTOPEN, 4);
+    RET(avi_hle_file_open(A32(0), A32(1), A32(2), A32(3)), 4);
 }
-static void x_AVIFileRelease(void) { RET(0, 1); }
-static void x_AVIFileInfoA(void) { RET(AVIERR_FILECANTOPEN, 3); }
+static void x_AVIFileInfoA(void) {
+    RET(avi_hle_file_info(A32(0), A32(1), A32(2)), 3);
+}
 static void x_AVIFileGetStream(void) {
     if (media_trace())
         fprintf(stderr, "[media] AVIFileGetStream(file=%08X, type=%c%c%c%c, lParam=%u)\n",
                 (unsigned)A32(0), (int)(A32(2) & 0xFF), (int)((A32(2) >> 8) & 0xFF),
                 (int)((A32(2) >> 16) & 0xFF), (int)((A32(2) >> 24) & 0xFF),
                 (unsigned)A32(3));
-    if (A32(1)) MEM32(A32(1)) = 0;
-    RET(AVIERR_FILECANTOPEN, 4);
+    RET(avi_hle_file_get_stream(A32(0), A32(1), A32(2), A32(3)), 4);
 }
-static void x_AVIStreamRelease(void) { RET(0, 1); }
-static void x_AVIStreamAddRef(void) { RET(0, 1); }
-static void x_AVIStreamLength(void) { RET(0, 1); }
-static void x_AVIStreamStart(void) { RET(0, 1); }
+static void x_AVIFileRelease(void) {
+    RET(avi_hle_file_release(A32(0)), 1);
+}
+static void x_AVIStreamRelease(void) {
+    RET(avi_hle_stream_release(A32(0)), 1);
+}
+static void x_AVIStreamAddRef(void) {
+    RET(avi_hle_stream_addref(A32(0)), 1);
+}
+static void x_AVIStreamLength(void) {
+    RET(avi_hle_stream_length(A32(0)), 1);
+}
+static void x_AVIStreamStart(void) {
+    RET(avi_hle_stream_start(A32(0)), 1);
+}
 static void x_AVIStreamReadFormat(void) {
-    if (media_trace())
-        fprintf(stderr, "[media] AVIStreamReadFormat(stream=%08X, pos=%u, fmt=%08X, size=%u)\n",
-                (unsigned)A32(0), (unsigned)A32(1), (unsigned)A32(2), (unsigned)A32(3));
-    RET(AVIERR_FILECANTOPEN, 4);
+    RET(avi_hle_stream_read_format(A32(0), (int32_t)A32(1), A32(2), A32(3)), 4);
 }
 static void x_AVIStreamRead(void) {
-    if (media_trace())
-        fprintf(stderr, "[media] AVIStreamRead(stream=%08X, pos=%u, len=%u, buf=%08X, size=%u, out=%08X, outlen=%08X)\n",
-                (unsigned)A32(0), (unsigned)A32(1), (unsigned)A32(2), (unsigned)A32(3),
-                (unsigned)A32(4), (unsigned)A32(5), (unsigned)A32(6));
-    RET(AVIERR_FILECANTOPEN, 7);
+    RET(avi_hle_stream_read(A32(0), (int32_t)A32(1), (int32_t)A32(2),
+                            A32(3), A32(4), A32(5), A32(6)), 7);
 }
 static void x_AVIStreamInfoA(void) {
-    if (media_trace())
-        fprintf(stderr, "[media] AVIStreamInfoA(stream=%08X, info=%08X, size=%u)\n",
-                (unsigned)A32(0), (unsigned)A32(1), (unsigned)A32(2));
-    RET(AVIERR_FILECANTOPEN, 3);
+    RET(avi_hle_stream_info(A32(0), A32(1), A32(2)), 3);
 }
 static void x_AVIStreamGetFrameOpen(void) {
     if (media_trace())
         fprintf(stderr, "[media] AVIStreamGetFrameOpen(stream=%08X, wanted=%08X)\n",
                 (unsigned)A32(0), (unsigned)A32(1));
-    RET(0, 2);
+    RET(avi_hle_stream_get_frame_open(A32(0), A32(1)), 2);
 }
 static void x_AVIStreamGetFrame(void) {
-    if (media_trace())
-        fprintf(stderr, "[media] AVIStreamGetFrame(getter=%08X, pos=%u)\n",
-                (unsigned)A32(0), (unsigned)A32(1));
-    RET(0, 2);
+    RET(avi_hle_stream_get_frame(A32(0), (int32_t)A32(1)), 2);
 }
-static void x_AVIStreamGetFrameClose(void) { RET(0, 1); }
+static void x_AVIStreamGetFrameClose(void) {
+    RET(avi_hle_stream_get_frame_close(A32(0)), 1);
+}
 
 /* MMRESULT timeGetSystemTime(MMTIME *pmmt, UINT cbmmt) */
 static void x_timeGetSystemTime(void) {

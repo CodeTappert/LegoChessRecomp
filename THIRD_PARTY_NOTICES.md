@@ -28,3 +28,14 @@ The full zlib-style permission notice is in `LICENSES/blast-zlib.txt`.
 The `main.z` and `.res` container layouts were documented by Luigi Auriemma's
 QuickBMS scripts for LEGO Chess. No QuickBMS code is included; the readers in
 this project are independent Python implementations written for the setup.
+
+## FFmpeg (optional)
+
+AVI movie playback can link against a user-supplied FFmpeg development build
+(`libavformat`, `libavcodec`, `libavutil`, `libswscale`, `libswresample`). FFmpeg
+is not included in this repository. Its license depends on the build
+configuration: LGPL builds are possible, while GPL-enabled builds were used for
+the Windows bring-up tests. Redistributors must include FFmpeg's license and
+notices and comply with its terms. See the
+[FFmpeg license](https://ffmpeg.org/legal.html) and
+[FFmpeg project](https://ffmpeg.org/).

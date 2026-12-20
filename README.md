@@ -32,11 +32,13 @@ directories.
   native OpenGL driver. German and Italian 1.0 base executables are not lifted
   yet.
 - **Linux x64 host builds and renders natively:** the same host source builds as
-  an x86-64 ELF. On Alpine 3.20 (musl) with SDL2 2.28.5, SDL2_ttf 2.20.2 and
-  Mesa 24.0.9 llvmpipe under Xvfb, the four runtime self-tests and the ADPCM
-  decoder self-test pass, the headless host boots the user-supplied 2.06B
-  executable and data, and the native OpenGL driver captures 1280x960 profile
-  frames. English, German and Italian localized profile screens render correctly.
+  an x86-64 ELF. On Alpine 3.20 (musl) with SDL2 2.28.5, SDL2_ttf 2.20.2,
+  FFmpeg 6.1.1 and Mesa 24.0.9 llvmpipe under Xvfb, the runtime self-tests, the
+  ADPCM decoder test, the config test and the MIDI synth test pass, the headless
+  host boots the user-supplied 2.06B executable and data, and the native OpenGL
+  driver captures 1280x960 profile frames. English, German and Italian localized
+  profile screens render correctly, and the startup AVI intro frames also render
+  under Xvfb.
 - **Sound effects decode natively:** the startup ACM conversions decode the
   game's 4-bit MS ADPCM WAVs to real 16-bit PCM. Full and partial blocks,
   mono/stereo audio and the WAVEFORMATEX coefficient table are handled; the PCM
@@ -49,11 +51,20 @@ directories.
   base hosts streamed music continuously on Windows; the Linux host also
   streamed it under Xvfb. A native WinMM device is available as an opt-in
   backend through `native_midi=1` or `--native-midi`; software is the default.
-- **Still in progress:** AVI intro/outro playback still has bring-up stubs.
-  German and Italian 1.0 base executables, full chess gameplay and save/load
-  validation, and a console-less release build remain. Port-side improvements
-  are exposed through launcher/config toggles; the optional click assist and
-  native MIDI backend are examples.
+- **AVI movies play through FFmpeg:** the game's AVIFile/AVIStream playback path
+  is implemented on FFmpeg. It decodes the Indeo 5 and MS Video 1 clips used by
+  the intro, story and advisor AVIs into packed DIB frames for the engine, and
+  normalizes PCM audio to 16-bit for the engine's movie sound path. The update
+  host played the complete startup `lmi.avi` → `krisalis.avi` → `intro.avi`
+  sequence and a swapped-in advisor CRAM clip; the English base host decoded its
+  `lmi.avi` intro; the Linux host rendered movie frames under Xvfb. A captured
+  host-audio mix confirmed the movie soundtrack is played. FFmpeg is an optional
+  build dependency; without it the host still builds and skips AVI movies.
+- **Still in progress:** German and Italian 1.0 base executables, end-to-end
+  validation of story/advisor movie playback during live gameplay, full chess
+  gameplay and save/load validation, and a console-less release build remain.
+  Port-side improvements are exposed through launcher/config toggles; the
+  optional click assist and native MIDI backend are examples.
 - The default code target for all three languages is the official 2.06B
   executable; the English 1.0 base uses its own lifted executable and host build.
   The localized 1.0 executables differ and are not lifted yet. 2.06B is
@@ -83,6 +94,9 @@ other languages and the sources used to verify them.
   contains it. This is the common code baseline for the multilingual port.
 - Git, MinGW-w64 GCC, CMake 3.24+, Ninja, and SDL2/SDL2_ttf MinGW development
   packages for the x64 host.
+- FFmpeg 6.1+ development libraries for AVI movie playback. This is optional:
+  without it the host builds and skips AVI movies. A shared FFmpeg build is
+  easiest on Windows because the runtime DLLs are copied beside the host.
 
 ## Setup (extraction stage)
 
@@ -157,23 +171,33 @@ git submodule update --init --recursive
 git -C third_party/pcrecomp apply ../../patches/pcrecomp-win64-host.patch
 ```
 
-The runtime build needs MinGW-w64, CMake, Ninja, and the SDL2/SDL2_ttf MinGW
-development packages. Tested with MinGW-w64 GCC 16.1.0, SDL2 2.32.10 and
-SDL2_ttf 2.24.0. With the SDL2 prefixes extracted on disk:
+The runtime build needs MinGW-w64, CMake, Ninja, the SDL2/SDL2_ttf MinGW
+development packages and, for AVI movie playback, FFmpeg 6.1+ development
+libraries. Tested with MinGW-w64 GCC 16.1.0, SDL2 2.32.10, SDL2_ttf 2.24.0 and
+a shared FFmpeg 8.1 build. With the SDL2 prefixes and FFmpeg prefix extracted on
+disk:
 
 ```powershell
 cmake -S . -B build/host-x64 -G Ninja `
   -DCMAKE_BUILD_TYPE=Release `
   -DCMAKE_C_COMPILER=gcc `
-  "-DCMAKE_PREFIX_PATH=C:\deps\SDL2-2.32.10\x86_64-w64-mingw32;C:\deps\SDL2_ttf-2.24.0\x86_64-w64-mingw32"
+  "-DCMAKE_PREFIX_PATH=C:\deps\SDL2-2.32.10\x86_64-w64-mingw32;C:\deps\SDL2_ttf-2.24.0\x86_64-w64-mingw32" `
+  "-DLEGOCHESS_FFMPEG_ROOT=C:\deps\ffmpeg-n8.1-latest-win64-gpl-shared-8.1"
 cmake --build build/host-x64
 ctest --test-dir build/host-x64 --output-on-failure
 ```
 
+`LEGOCHESS_FFMPEG_ROOT` points at an FFmpeg prefix containing `include/`, `lib/`
+and `bin/`; CMake copies the `avcodec`, `avformat`, `avutil`, `swscale` and
+`swresample` DLLs (and the FFmpeg license file) beside the host. If the variable
+is omitted and no FFmpeg development files are on the default search path, the
+host still builds and skips AVI movies. Pass `-DLEGOCHESS_WITH_FFMPEG=OFF` to
+force a movie-less build even when FFmpeg is installed.
+
 That produces the reusable `pcrecomp_hle` runtime, four upstream smoke tests
 (`win32hle_selftest`, `ddraw_selftest`, `dinput_selftest`, `dsound_selftest`),
-the host's `msadpcm_selftest` decoder test and `host_config_selftest` for the
-launcher configuration.
+the host's `msadpcm_selftest` decoder test, `host_config_selftest` for the
+launcher configuration and `midi_selftest` for the software synth.
 
 Lift the user-supplied 2.06B executable with pcrecomp's tools. The driver
 performs pcrecomp's normal discovery plus missing entry-point recovery. It also
@@ -199,6 +223,7 @@ the host by pointing CMake at its output directory:
 cmake -S . -B build/host-x64 -G Ninja `
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc `
   "-DCMAKE_PREFIX_PATH=C:\deps\SDL2-2.32.10\x86_64-w64-mingw32;C:\deps\SDL2_ttf-2.24.0\x86_64-w64-mingw32" `
+  "-DLEGOCHESS_FFMPEG_ROOT=C:\deps\ffmpeg-n8.1-latest-win64-gpl-shared-8.1" `
   "-DLEGOCHESS_RECOMP_DIR=C:/path/to/work/en/recomp"
 cmake --build build/host-x64 --target legochess_recomp
 ```
@@ -241,6 +266,7 @@ unresolved indirect call. Configure a second host against that lift:
 cmake -S . -B build/host-x64-base -G Ninja `
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc `
   "-DCMAKE_PREFIX_PATH=C:\deps\SDL2-2.32.10\x86_64-w64-mingw32;C:\deps\SDL2_ttf-2.24.0\x86_64-w64-mingw32" `
+  "-DLEGOCHESS_FFMPEG_ROOT=C:\deps\ffmpeg-n8.1-latest-win64-gpl-shared-8.1" `
   "-DLEGOCHESS_RECOMP_DIR=C:/path/to/work/en/recomp_base"
 cmake --build build/host-x64-base --target legochess_recomp
 ```
@@ -259,9 +285,9 @@ data=game/en
 The base engine uses a different KLib texture-format table address
 (`0x006B9B80` versus `0x006F38C0` for 2.06B) and needs a small polygon depth bias
 to keep its 2D profile backdrop behind the 3D feather. The host selects both
-automatically from the lifted entry point. The English base profile screen and
-room are validated on Windows; German/Italian base executables, a Linux base host
-build and the base click-assist patch remain open.
+automatically from the lifted entry point. The English base profile screen, room
+and `lmi.avi` intro are validated on Windows and its host builds on Linux;
+German/Italian base executables and the base click-assist patch remain open.
 
 `--language` accepts `en`, `de` or `it`; `--langid` accepts any 16-bit Windows
 LANGID (for example `0x0407`). If neither option is given, the host reads
@@ -275,18 +301,23 @@ the primary Windows language.
 
 The same CMake target builds on x86-64 Linux when the generated module is
 present. It needs a C compiler, CMake, Ninja (or Make), Python 3, SDL2,
-SDL2_ttf and OpenGL development headers. Debian/Ubuntu:
+SDL2_ttf, OpenGL and (for AVI movie playback) FFmpeg 6.1+ development headers.
+Debian/Ubuntu:
 
 ```sh
 sudo apt-get install build-essential cmake ninja-build python3 \
-  libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev
+  libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev \
+  libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev
 ```
 
 Alpine:
 
 ```sh
-apk add build-base cmake ninja python3 pkgconf sdl2-dev sdl2_ttf-dev mesa-dev
+apk add build-base cmake ninja python3 pkgconf sdl2-dev sdl2_ttf-dev mesa-dev ffmpeg-dev
 ```
+
+Without the FFmpeg development packages the host still builds and skips AVI
+movies.
 
 Build the host with the helper (it defaults to the generated module in
 `work/en/recomp`; override that with `LEGOCHESS_RECOMP_DIR`):
@@ -321,7 +352,8 @@ For a windowless smoke test, add `--headless` and set
 `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy` when there is no display. A
 renderer check without a desktop can run under Xvfb with Mesa's software
 renderer; the verified setup was Alpine 3.20, GCC 13.2.1, CMake 3.29.3,
-SDL2 2.28.5, SDL2_ttf 2.20.2 and Mesa 24.0.9 llvmpipe (OpenGL 4.5 compatibility).
+SDL2 2.28.5, SDL2_ttf 2.20.2, FFmpeg 6.1.1 and Mesa 24.0.9 llvmpipe (OpenGL 4.5
+compatibility). The startup AVI intro frames were also rendered under Xvfb.
 
 ### Launcher and configuration toggles
 
@@ -334,11 +366,19 @@ The repository root contains platform launchers and a shared INI file:
   command-line options override the file.
 
 Supported `legochess.ini` keys are `exe`, `data`, `language` (`auto`, `en`, `de`,
-`it`), `opengl`, `headless`, `click_assist`, and `click_log`. Relative paths are
-resolved against the config file. The sample uses `game/en`, the native renderer,
-automatic language selection, and `click_assist=1`; set `click_assist=0` for the
-original square-only hit test. The host's own default is off. Optional features
-must be exposed as toggles here; the click assist is the first.
+`it`), `opengl`, `headless`, `click_assist`, `native_midi` and `click_log`.
+Relative paths are resolved against the config file. The sample uses `game/en`,
+the native renderer, automatic language selection, `click_assist=1` and
+`native_midi=0`; set `click_assist=0` for the original square-only hit test, or
+`native_midi=1` to try a native WinMM MIDI device. The host's own default is off
+for both optional improvements; the software MIDI synth is the default backend.
+Optional features are exposed as toggles here.
+
+Developer-only test switches, not launcher configuration: `LEGOCHESS_GL_TEST_HIDDEN=1`
+hides the OpenGL window for automated runs; `LEGOCHESS_MEDIA_SKIP=1` makes AVI
+opens fail so the startup movies are skipped; and
+`LEGOCHESS_GL_AUTO_MOVIE_WAIT_MS` adjusts how long the auto-profile harness waits
+for the startup AVI sequence before injecting input.
 
 ### Current limitations
 
@@ -347,9 +387,11 @@ must be exposed as toggles here; the click assist is the first.
   were not exercised by the tested menus. Chromakey edge cases and some
   alpha/depth ordering still need validation against more scenes.
 - MS ADPCM decoding is implemented for the game's mono and stereo WAVs and
-  matches Windows ACM's PCM output. MIDI has no output device, and AVI intro
-  playback deliberately fails so startup can continue; music and intros are not
-  yet real.
+  matches Windows ACM's PCM output. MIDI music is implemented through the
+  portable software synth (native WinMM optional), and AVI movie playback is
+  implemented on FFmpeg. The startup intro sequence, an advisor CRAM swap and
+  movie audio were validated; story/advisor movie playback during live gameplay
+  still needs end-to-end validation.
 - Profile creation, camera panning, Story game selection and the Story game
   board have been exercised with synthetic input, and a Quick Play match has
   been entered and played with injected clicks. Piece movement, save/load and
@@ -382,7 +424,8 @@ must be exposed as toggles here; the click assist is the first.
   explicit `--language`/`--langid`); the launcher wrappers read `legochess.ini`
   and use the same config file. A console-less release build still needs work.
 - The Linux host builds and has been verified headlessly and under Xvfb/Mesa;
-  full Linux gameplay/audio parity and a packaged distribution still need work.
+  MIDI music and the startup AVI movie sequence render there. Full Linux
+  gameplay/audio parity and a packaged distribution still need work.
 
 ## Repository layout
 

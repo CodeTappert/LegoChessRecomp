@@ -25,6 +25,9 @@ The tested English 2.06B boot and menus:
 - pass the CD/volume check;
 - load all loose `main.z` assets and the UI string table;
 - traverse the startup ADPCM path with native MS ADPCM decoding;
+- play the startup `lmi.avi` → `krisalis.avi` → `intro.avi` AVI sequence, with
+  decoded video frames drawn through the KLib movie slot and audio present in
+  the host output mix;
 - create a profile and navigate the 3D main-menu room, Story game map and Story
   game board with injected input;
 - render the logo, menu UI, 3D room objects and story board correctly.
@@ -63,9 +66,10 @@ The base profile screen exposed a depth-order difference. Its texture-256 2D
 backdrop polygons are interleaved with the 3D feather triangles and share their
 1/w depth range. The 1.0 host applies a `+0.001` polygon depth bias (the 2.06B
 host keeps zero), which keeps the backdrop pass behind the feather and restores
-the original profile screen. The English base profile screen, profile creation
-and 3D main-menu room were validated. German/Italian base executables and a
-Linux base host build remain outstanding.
+the original profile screen. The English base profile screen, profile creation,
+3D main-menu room and `lmi.avi` intro were validated, and the base host also
+builds on Linux. German/Italian base executables and the base click-assist patch
+remain outstanding.
 
 ## MIDI music
 
@@ -94,6 +98,50 @@ where they cannot actually be opened. `midi_selftest` checks the stream parser,
 timing, callbacks and teardown; the update and English base hosts streamed music
 on Windows, and the update host streamed it under Linux/Xvfb.
 
+## AVI movies
+
+The engine's movie player uses the AVIFile/AVIStream API. It opens each file
+with `AVIFileOpenA`, enumerates streams through `AVIFileInfoA`,
+`AVIFileGetStream` and `AVIStreamInfoA`, reads the audio format and PCM through
+`AVIStreamReadFormat` and `AVIStreamRead`, and obtains decompressed video frames
+through `AVIStreamGetFrameOpen` and `AVIStreamGetFrame`. `AVIStreamGetFrame`
+returns a packed DIB. The player hands `(movie context, packed DIB, destination
+RECT)` to KLib driver slot `0x8C`; the retail software driver backs that slot
+with `DrawDibDraw`.
+
+The host implements this subset in `src/avi_host.c` and `src/hle_extra.c`.
+FFmpeg opens the AVI through a custom AVIO context, decodes the video stream to a
+top-down 32-bit BI_RGB DIB (the game uses Indeo 5 and MS Video 1), and decodes
+audio to 16-bit PCM, normalizing 8-bit PCM up to 16-bit. The audio track is
+decoded once when the file opens and is then served by `AVIStreamRead` in
+sample-frame units, matching the engine's per-video-frame consumption. Video
+frames are decoded on demand; sequential requests continue the decoder, while a
+backward request reopens it. A getter retains its last frame for repeated
+requests.
+
+The KLib slot `0x8C` implementation in `src/renderer_gl.c` uploads the DIB to an
+OpenGL texture and draws it at the destination RECT. It disables depth testing
+and blending, does not clear the rest of the frame, and restores the GL state.
+The movie loop then calls slot `0x20` to present the frame, so the engine's black
+bars and any underlying game scene remain under the rectangle.
+
+FFmpeg is optional at build time. On Windows, pass
+`-DLEGOCHESS_FFMPEG_ROOT=<prefix>`; the post-build step copies the five runtime
+DLLs and FFmpeg's license file beside the host. Linux finds the system
+`libavformat`, `libavcodec`, `libavutil`, `libswscale` and `libswresample`
+development libraries. Without FFmpeg, the host builds with AVI opens failing
+and the engine skips movies. `-DLEGOCHESS_WITH_FFMPEG=OFF` forces the
+movie-less build even if the libraries are available.
+
+Verified: the 2.06B host played the startup `lmi.avi` (320x240, 280 frames),
+`krisalis.avi` (320x240, 38 frames) and `intro.avi` (320x200, 499 frames) in
+order; `intro.avi` is letterboxed at `0,40-640,440` and the other two fill the
+screen. The English 1.0 base host decoded and drew its `lmi.avi`. A temporary
+swap of an advisor MS Video 1/CRAM clip for `lmi.avi` decoded 128x128 frames with
+no audio stream. On Linux, the 2.06B host rendered startup movie frames under
+Xvfb with FFmpeg 6.1.1. A host-audio capture during the Windows intro was
+non-silent, confirming the movie soundtrack reaches the output mix.
+
 ## Linux host
 
 The CMake host target is cross-platform and builds as
@@ -101,20 +149,23 @@ The CMake host target is cross-platform and builds as
 `tools/build_linux.sh` helper wraps the same configure/build.
 
 Verified under Alpine 3.20 (musl), GCC 13.2.1, CMake 3.29.3, SDL2 2.28.5,
-SDL2_ttf 2.20.2 and Mesa 24.0.9 llvmpipe under Xvfb:
+SDL2_ttf 2.20.2, FFmpeg 6.1.1 and Mesa 24.0.9 llvmpipe under Xvfb:
 
-- the four CTest runtime tests, `msadpcm_selftest`, and `host_config_selftest`
-  pass with `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`;
+- the four CTest runtime tests, `msadpcm_selftest`, `host_config_selftest` and
+  `midi_selftest` pass with `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`;
 - `--headless --opengl` with SDL's dummy video/audio drivers boots the
   user-supplied 2.06B executable and data and runs the startup ACM path with
   native MS ADPCM decoding;
 - with Xvfb/GLX, the host creates an OpenGL 4.5 compatibility context, registers
   the native KLib driver at `0x6EA180`, and captures 1280x960 frames;
-- English, German and Italian localized profile screens render correctly.
+- English, German and Italian localized profile screens render correctly;
+- startup AVI movie frames render correctly under Xvfb with the FFmpeg 6.1.1
+  development/runtime libraries.
 
 The only Linux-specific host fix needed so far was changing the renderer's
-debug screenshot/dump paths from `\` to `/`. Full Linux gameplay and the
-remaining MIDI/AVI audio work have not yet been exercised.
+debug screenshot/dump paths from `\` to `/`. Full Linux gameplay and packaged
+distribution still need work; story/advisor AVI overlays during live gameplay
+have not yet been exercised on either platform.
 
 ## Native renderer
 
@@ -242,10 +293,15 @@ used only when neither a config key nor a CLI option sets the value.
   blocks, destination mode rounds down. All 164 game ADPCM WAVs decoded
   byte-for-byte identically with this decoder and Windows ACM (21,407,980 PCM
   bytes); `msadpcm_selftest` is registered with CTest.
-- **MIDI:** the MIDI output shims currently return `MMSYSERR_NODRIVER`, so the
-  game runs without music.
-- **AVI:** movie initialization is accepted but opening/stream reads fail, so
-  intro movies are skipped.
+- **MIDI:** the game's MIDI stream is backed by the portable software synth by
+  default, with an optional native WinMM backend; see [MIDI music](#midi-music).
+  The update and English base hosts streamed music on Windows, and the update
+  host streamed it under Linux/Xvfb.
+- **AVI:** the engine's AVIFile/AVIStream movie path is implemented on FFmpeg and
+  movie frames are drawn through KLib slot `0x8C`; see
+  [AVI movies](#avi-movies). The startup intro sequence, a swapped-in advisor
+  CRAM clip and movie audio were validated. Story/advisor overlay playback during
+  live gameplay still needs end-to-end validation.
 - **Input/timers:** the DirectInput HLE and `timeGetSystemTime` shim are enough
   for the tested profile creation, camera panning, Story game map/board and
   Quick Play match navigation with synthetic input. The game's hardware mouse
@@ -292,16 +348,19 @@ The initial portable-host validation on Windows x64 produced:
 | `dsound_selftest` | ok |
 | `msadpcm_selftest` (host audio decoder) | ok |
 | `host_config_selftest` (launcher INI/path resolution) | ok |
+| `midi_selftest` (software MIDI synth) | ok |
 | `host_selftest` (synthetic PE, message loop, WndProc) | runs; final WM_PAINT DIB-blit pixel check fails |
 | `gdi_selftest` | fails: no host TrueType font found for Arial; also depends on `/tmp` fixture paths |
 | `hle_path_selftest` | fails in `mkdtemp` (POSIX `/tmp` assumptions) |
 | `storage_selftest` | fails: tries to create `C:/tmp/...` |
 
 The four upstream runtime tests remain the CTest smoke tests; the host adds
-`msadpcm_selftest` for the audio decoder and `host_config_selftest` for the
-launcher INI and path resolution. All six pass on Windows x64 and on Linux
-x86-64 (Alpine 3.20, musl, GCC 13.2.1). The other listed failures are host
-font/fixture issues, not failures of the based memory model or the shim ABI.
+`msadpcm_selftest` for the audio decoder, `host_config_selftest` for the launcher
+INI and path resolution, and `midi_selftest` for the software synth. All seven
+pass on Windows x64 and on Linux x86-64 (Alpine 3.20, musl, GCC 13.2.1). The
+other listed failures are host font/fixture issues, not failures of the based
+memory model or the shim ABI. AVI movie decoding is covered by the host
+integration runs described above rather than a data-independent CTest.
 
 ## Next host steps
 
@@ -309,9 +368,10 @@ font/fixture issues, not failures of the based memory model or the shim ABI.
    chromakey state; validate clipping, alpha/depth ordering and filter fidelity
    across all scenes. The unused legacy software-plugin comparison path can be
    retired.
-2. **Audio:** implement AVI intro/outro playback. MIDI music is implemented
-   through the portable software synth, with native WinMM as an optional
-   backend. MS ADPCM sound decoding is complete.
+2. **Audio/video:** MIDI music is implemented through the portable software
+   synth, AVI movie playback is implemented on FFmpeg, and MS ADPCM sound
+   decoding is complete. Validate story/advisor movie overlays and audio during
+   live gameplay, and package the FFmpeg runtime libraries with the Windows host.
 3. **Executable/update support:** lift and select the German/Italian 1.0 base
    executables and validate localized/mixed data/executable combinations. The
    English 1.0 base and 2.06B international update are supported in separate
@@ -320,12 +380,12 @@ font/fixture issues, not failures of the based memory model or the shim ABI.
    and full keyboard/mouse behavior; profile creation, menus, camera movement
    and Story game navigation are now exercised. The click assist is an optional
    config/CLI toggle and needs broader validation.
-5. **Linux host:** the target builds and renders the localized profile screens;
-   add a reproducible container/CI build and validate full gameplay and audio
-   parity.
+5. **Linux host:** the target builds, renders the localized profile screens, and
+   plays MIDI and startup AVI movies; add a reproducible container/CI build and
+   validate full gameplay and audio parity.
 6. **Packaging and toggles:** launcher wrappers (`legochess.cmd`,
    `legochess.sh`) and `legochess.ini` now exist; automatic language selection
    comes from the manifest copy in the game data directory. Add a console-less
-   release build and install integration while continuing to require
-   user-supplied game data. Non-essential port improvements must remain explicit
-   config/CLI toggles.
+   release build and install integration, including the optional FFmpeg runtime
+   libraries for movies, while continuing to require user-supplied game data.
+   Non-essential port improvements must remain explicit config/CLI toggles.

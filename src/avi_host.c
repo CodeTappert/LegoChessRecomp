@@ -153,6 +153,7 @@ typedef struct avi_file {
     avi_stream_meta *streams;
     uint32_t stream_count;
     int refs;
+    int movie_audio;        /* this file armed the next FMV audio buffer */
     char *host_path;
 } avi_file;
 
@@ -371,6 +372,7 @@ static void file_unlink(avi_file *f) {
 static void file_destroy(avi_file *f) {
     uint32_t i;
     if (!f) return;
+    if (f->movie_audio) hle_audio_set_movie_format(0, 0, 0);
     file_unlink(f);
     if (f->streams) {
         for (i = 0; i < f->stream_count; ++i) meta_destroy(&f->streams[i]);
@@ -682,6 +684,8 @@ uint32_t avi_hle_file_open(uint32_t ppfile, uint32_t path, uint32_t mode,
     uint32_t i;
     uint32_t video_index = 0xFFFFFFFFu;
     int have_video = 0;
+    uint32_t movie_audio_rate = 0, movie_audio_channels = 0;
+    int movie_audio = 0;
 
     (void)mode;
     (void)handler;
@@ -788,6 +792,16 @@ uint32_t avi_hle_file_open(uint32_t ppfile, uint32_t path, uint32_t mode,
             decode_audio_stream(&media, i, &f->streams[i]);
         }
     }
+    for (i = 0; i < f->stream_count; ++i) {
+        avi_stream_meta *meta = &f->streams[i];
+        if (meta->kind == 1 && meta->audio && meta->audio_sample_count > 0 &&
+            meta->audio_rate > 0 && meta->audio_channels > 0) {
+            movie_audio = 1;
+            movie_audio_rate = meta->audio_rate;
+            movie_audio_channels = meta->audio_channels;
+            break;
+        }
+    }
 
     f->info.dwStreams = f->stream_count;
     f->info.dwMaxBytesPerSec = media.fmt->bit_rate > 0 ?
@@ -813,6 +827,15 @@ uint32_t avi_hle_file_open(uint32_t ppfile, uint32_t path, uint32_t mode,
             return AVIERR_BADPARAM;
         }
         *out = hle_va(f);
+    }
+    if (movie_audio) {
+        f->movie_audio = 1;
+        hle_audio_set_movie_format((int)movie_audio_rate,
+                                   (int)movie_audio_channels, 16);
+        if (media_trace())
+            fprintf(stderr, "[avi] movie audio bus: %u Hz, %u ch, 16-bit\n",
+                    (unsigned)movie_audio_rate,
+                    (unsigned)movie_audio_channels);
     }
     if (media_trace()) {
         fprintf(stderr, "[avi] opened: %u streams, video=%s %ux%u, %u frames\n",

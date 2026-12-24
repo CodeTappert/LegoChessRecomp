@@ -50,6 +50,9 @@ int main(void) {
         "render_height=1440\r\n"
         "fullscreen=yes\r\n"
         "master_volume=35\r\n"
+        "music_volume=70\r\n"
+        "fmv_volume=60\r\n"
+        "sfx_volume=80\r\n"
         "mute=on\r\n"
         "host_windows=build/host-x64-base/legochess_recomp.exe\r\n"
         "unknown_future_toggle=9\r\n",
@@ -65,7 +68,8 @@ int main(void) {
     failed |= check(cfg.window_width == 1280 && cfg.window_height == 960 &&
                         cfg.render_width == 0 && cfg.render_height == 0 &&
                         cfg.fullscreen == 0 && cfg.master_volume == 100 &&
-                        cfg.mute == 0,
+                        cfg.music_volume == 100 && cfg.fmv_volume == 100 &&
+                        cfg.sfx_volume == 100 && cfg.mute == 0,
                     "display/audio defaults");
     int rc = host_config_load(path, &cfg, err, sizeof err);
     if (rc != 0) {
@@ -90,7 +94,8 @@ int main(void) {
     failed |= check(cfg.window_width == 1600 && cfg.window_height == 1200 &&
                         cfg.render_width == 1920 && cfg.render_height == 1440 &&
                         cfg.fullscreen == 1 && cfg.master_volume == 35 &&
-                        cfg.mute == 1,
+                        cfg.music_volume == 70 && cfg.fmv_volume == 60 &&
+                        cfg.sfx_volume == 80 && cfg.mute == 1,
                     "display/audio/render settings loaded");
 
     HostConfig saved = cfg;
@@ -100,6 +105,9 @@ int main(void) {
     saved.render_height = 960;
     saved.fullscreen = 0;
     saved.master_volume = 55;
+    saved.music_volume = 85;
+    saved.fmv_volume = 75;
+    saved.sfx_volume = 65;
     saved.mute = 0;
     saved.click_assist = 0;
     saved.native_midi = 0;
@@ -116,6 +124,9 @@ int main(void) {
                         reloaded.render_height == 960 &&
                         reloaded.fullscreen == 0 &&
                         reloaded.master_volume == 55 &&
+                        reloaded.music_volume == 85 &&
+                        reloaded.fmv_volume == 75 &&
+                        reloaded.sfx_volume == 65 &&
                         reloaded.mute == 0 &&
                         reloaded.click_assist == 0 &&
                         reloaded.native_midi == 0,
@@ -145,6 +156,15 @@ int main(void) {
         host_config_init(&bad);
         failed |= check(host_config_load(path, &bad, err, sizeof err) != 0,
                         "unpaired render resolution rejected");
+    }
+    fp = fopen(path, "wb");
+    if (fp) {
+        fputs("music_volume=101\n", fp);
+        fclose(fp);
+        HostConfig bad;
+        host_config_init(&bad);
+        failed |= check(host_config_load(path, &bad, err, sizeof err) != 0,
+                        "out-of-range music volume rejected");
     }
     fp = fopen(path, "wb");
     if (fp) {

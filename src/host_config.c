@@ -105,6 +105,9 @@ void host_config_init(HostConfig *cfg) {
     cfg->render_height = 0;
     cfg->fullscreen = 0;
     cfg->master_volume = 100;
+    cfg->music_volume = 100;
+    cfg->fmv_volume = 100;
+    cfg->sfx_volume = 100;
     cfg->mute = 0;
 }
 
@@ -296,6 +299,30 @@ int host_config_load(const char *path, HostConfig *cfg,
                              path, line_number);
                 return 1;
             }
+        } else if (!strcmp(key, "music_volume")) {
+            if (parse_int(value, 0, 100, &cfg->music_volume)) {
+                fclose(fp);
+                if (err && err_size)
+                    snprintf(err, err_size, "%s:%d: music_volume must be 0..100",
+                             path, line_number);
+                return 1;
+            }
+        } else if (!strcmp(key, "fmv_volume")) {
+            if (parse_int(value, 0, 100, &cfg->fmv_volume)) {
+                fclose(fp);
+                if (err && err_size)
+                    snprintf(err, err_size, "%s:%d: fmv_volume must be 0..100",
+                             path, line_number);
+                return 1;
+            }
+        } else if (!strcmp(key, "sfx_volume")) {
+            if (parse_int(value, 0, 100, &cfg->sfx_volume)) {
+                fclose(fp);
+                if (err && err_size)
+                    snprintf(err, err_size, "%s:%d: sfx_volume must be 0..100",
+                             path, line_number);
+                return 1;
+            }
         } else if (!strcmp(key, "mute")) {
             if (parse_bool(value, &cfg->mute)) {
                 fclose(fp);
@@ -321,7 +348,8 @@ int host_config_load(const char *path, HostConfig *cfg,
 
 static const char *const setting_keys[] = {
     "window_width", "window_height", "fullscreen", "master_volume",
-    "mute", "click_assist", "native_midi", "render_width", "render_height"
+    "mute", "click_assist", "native_midi", "render_width", "render_height",
+    "music_volume", "fmv_volume", "sfx_volume"
 };
 #define SETTING_COUNT ((int)(sizeof setting_keys / sizeof setting_keys[0]))
 
@@ -343,6 +371,9 @@ static void setting_value(int index, const HostConfig *cfg,
     case 6: snprintf(out, out_size, "%d", cfg->native_midi ? 1 : 0); break;
     case 7: snprintf(out, out_size, "%d", cfg->render_width); break;
     case 8: snprintf(out, out_size, "%d", cfg->render_height); break;
+    case 9: snprintf(out, out_size, "%d", cfg->music_volume); break;
+    case 10: snprintf(out, out_size, "%d", cfg->fmv_volume); break;
+    case 11: snprintf(out, out_size, "%d", cfg->sfx_volume); break;
     default: out[0] = '\0'; break;
     }
 }
@@ -360,7 +391,10 @@ int host_config_save_settings(const char *path, const HostConfig *cfg,
         (cfg->render_height != 0 &&
          (cfg->render_height < 240 || cfg->render_height > 4320)) ||
         ((cfg->render_width == 0) != (cfg->render_height == 0)) ||
-        cfg->master_volume < 0 || cfg->master_volume > 100) {
+        cfg->master_volume < 0 || cfg->master_volume > 100 ||
+        cfg->music_volume < 0 || cfg->music_volume > 100 ||
+        cfg->fmv_volume < 0 || cfg->fmv_volume > 100 ||
+        cfg->sfx_volume < 0 || cfg->sfx_volume > 100) {
         if (err && err_size) snprintf(err, err_size, "settings out of range");
         return 1;
     }

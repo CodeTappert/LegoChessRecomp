@@ -1,6 +1,6 @@
 # Windows x64 and Linux host bring-up notes
 
-Date: 2026-12-20  
+Date: 2026-12-24  
 Base: pcrecomp `5c61db4c98cded9c79acb5ff98dea9b907527f4b` (Git submodule at
 `third_party/pcrecomp`) plus `patches/pcrecomp-win64-host.patch`
 
@@ -19,9 +19,10 @@ lifted functions respectively); see [1.0 base hosts](#10-base-hosts).
 The same host source also builds as an x86-64 Linux ELF and runs under Linux;
 see [Linux host](#linux-host) below. The platform scripts open a GUI settings
 launcher, F1 opens the same controls in game, and the host supports independent
-window and internal render resolutions plus master volume/mute. The launcher,
-overlay, render-target switching, preflight check and launcher-spawn paths were
-exercised on Windows and Linux/Xvfb; the CTest suite has nine checks.
+window and internal render resolutions plus master, music, FMV and sounds
+volumes. The launcher, mouse/keyboard-driven overlay, render-target switching,
+preflight check and launcher-spawn paths were exercised on Windows and
+Linux/Xvfb; the CTest suite has nine checks.
 
 The tested English 2.06B boot and menus:
 
@@ -214,9 +215,10 @@ SDL2_ttf 2.20.2, FFmpeg 6.1.1 and Mesa 24.0.9 llvmpipe under Xvfb:
 - startup AVI movie frames render correctly under Xvfb with the FFmpeg 6.1.1
   development/runtime libraries;
 - the launcher UI renders under Xvfb/dummy video, and its Linux spawn path starts
-  the host; the in-game F1 overlay was exercised with injected keys under Xvfb,
-  including switching from direct window rendering to a 640x480 render target
-  displayed in the 1280x960 window.
+  the host; the in-game F1 overlay was exercised with injected mouse and keyboard
+  input under Xvfb, including dropdown selection, volume-slider changes and
+  switching from direct window rendering to a 640x480 render target displayed in
+  the 1280x960 window.
 
 The only Linux-specific host fix needed so far was changing the renderer's
 debug screenshot/dump paths from `\` to `/`. Full Linux gameplay and packaged
@@ -304,34 +306,45 @@ host, and a GUI host/edition picker is not implemented.
 `legochess.ini` supports `exe`, `data`, `language` (`auto`, `en`, `de`, `it`),
 `opengl`, `headless`, `click_assist`, `native_midi`, `window_width`,
 `window_height`, `render_width`, `render_height`, `fullscreen`, `master_volume`,
-`mute` and `click_log`. Relative paths are resolved against the config file. The
-sample points at `game/en`, enables `click_assist`, leaves `native_midi` at 0 and
-uses a 1280x960 window with render size 0x0 (match window). The host's built-in
-default for every optional improvement is off. New port-side improvements should
-be added to this config/CLI toggle surface.
+`music_volume`, `fmv_volume`, `sfx_volume`, `mute` and `click_log`. Relative
+paths are resolved against the config file. The sample points at `game/en`,
+enables `click_assist`, leaves `native_midi` at 0 and uses a 1280x960 window with
+render size 0x0 (match window). The host's built-in default for every optional
+improvement is off. New port-side improvements should be added to this
+config/CLI toggle surface.
 
 `window_width`/`window_height` set the windowed window size.
 `render_width`/`render_height` set the internal render size: `0x0` matches the
 window, while a fixed size draws the game into the offscreen target and scales to
 the window. `fullscreen` starts in fullscreen; the render target keeps its
-selected size. `master_volume` (0..100) and `mute` scale the DirectSound/movie/
-software-MIDI mix and native WinMM MIDI volume. The host also accepts
-`--width`, `--height`, `--render-width`, `--render-height`,
-`--fullscreen`/`--windowed`, `--volume` and `--mute`/`--unmute`.
+selected size. `master_volume`, `music_volume`, `fmv_volume` and `sfx_volume`
+(0..100) feed the mixer buses, with `mute` as the master mute. Music covers the
+MIDI soundtrack and the Win/Lose cues, FMV covers AVI movie audio, and Sounds is
+the default for menu, voice, ambience, board and waveOut audio. Music also scales
+the native WinMM MIDI volume. The host also accepts `--width`, `--height`,
+`--render-width`, `--render-height`, `--fullscreen`/`--windowed`, `--volume`,
+`--music-volume`, `--fmv-volume`, `--sfx-volume` and `--mute`/`--unmute`.
 
-The launcher applies its settings when Play starts the selected host. In game,
-F1 opens the overlay: Up/Down selects, Left/Right changes, Enter/Space toggles or
-advances, and F1/Esc closes. Window resolution, fullscreen, master volume, mute
-and click assist apply live; render-target changes activate on the next frame;
-native MIDI is saved for the next start. The overlay consumes game input while
-open and autosaves changes to the configured file. A `--check` mode reports the
-config, executable/data paths, display/render/audio/toggle settings, language,
-OpenGL state and FFmpeg build state, returning nonzero when the executable or data
-directory is missing.
+The launcher presents both resolutions as dropdowns, the four volumes as
+draggable sliders, and the remaining settings as clickable toggle rows; it still
+works from the keyboard and applies its settings when Play starts the selected
+host. In game, F1 opens the overlay. The overlay supports the mouse (click a
+dropdown field then an option, click a toggle row, drag a slider) as well as the
+keyboard: Up/Down selects, Left/Right adjusts or cycles, Enter/Space opens a
+dropdown or toggles a row, and F1/Esc closes. With a dropdown open, Up/Down
+chooses and Enter selects; Esc closes just the dropdown. Window resolution,
+fullscreen, all volumes, mute and click assist apply live; render-target changes
+activate on the next frame; native MIDI is saved for the next start. The overlay
+consumes game input while open and autosaves changes to the configured file. A
+`--check` mode reports the config, executable/data paths,
+display/render/audio/toggle settings, language, OpenGL state and FFmpeg build
+state, returning nonzero when the executable or data directory is missing.
 
 `LEGOCHESS_CLICK_ASSIST` and `LEGOCHESS_CLICKLOG` remain developer fallbacks
 used only when neither a config key nor a CLI option sets the value.
 `LEGOCHESS_CLICK_ASSIST_TRACE=1` logs engine-specific click-assist decisions.
+`LEGOCHESS_AUDIO_TRACE=1` logs DirectSound buffer categories, host-stream bus
+assignments and the AVI movie-audio handoff.
 The developer input harness also accepts `LEGOCHESS_GL_CLICK_SCRIPT=<file>`,
 which executes `wait`, `board`, `media`, `move`, `click`, `clicknow` and `key`
 commands (640x480 game coordinates) through SDL event injection. `key` takes a
@@ -460,7 +473,7 @@ The initial portable-host validation on Windows x64 produced:
 | `win32hle_selftest` | all checks passed |
 | `ddraw_selftest` | ok |
 | `dinput_selftest` | ok |
-| `dsound_selftest` | ok |
+| `dsound_selftest` (3D gains, SFX/FMV/MUSIC buses, movie-format and stream-bus checks) | ok |
 | `msadpcm_selftest` (host audio decoder) | ok |
 | `host_config_selftest` (launcher INI/path resolution and save round-trip) | ok |
 | `midi_selftest` (software MIDI synth) | ok |

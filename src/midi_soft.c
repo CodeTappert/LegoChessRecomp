@@ -13,6 +13,7 @@ int  hle_audio_stream_open(int rate, int channels);
 void hle_audio_stream_push(int id, const int16_t *pcm, int frames);
 int  hle_audio_stream_queued(int id);
 void hle_audio_stream_gain(int id, float gain);
+void hle_audio_stream_set_bus(int id, int bus);
 void hle_audio_stream_close(int id);
 
 #define SYNTH_RATE        44100
@@ -633,7 +634,10 @@ midi_soft *midi_soft_open(midi_host_event_fn event, void *user) {
         return NULL;
     }
     s->audio = hle_audio_stream_open(SYNTH_RATE, 2);
-    if (s->audio >= 0) hle_audio_stream_gain(s->audio, 0.35f);
+    if (s->audio >= 0) {
+        hle_audio_stream_set_bus(s->audio, 1);  /* HLE_AUDIO_BUS_MUSIC */
+        hle_audio_stream_gain(s->audio, 0.35f);
+    }
     const char *wavpath = getenv("LEGOCHESS_MIDI_WAV");
     if (wavpath && *wavpath) {
         s->wav = fopen(wavpath, "wb");

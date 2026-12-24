@@ -31,6 +31,7 @@ endif()
 # reviewable patch instead of committing an unreachable submodule commit.
 file(READ "${PCRECOMP_HLE_DIR}/module.c" _pcrecomp_module_source)
 file(READ "${PCRECOMP_HLE_DIR}/win32hle.h" _pcrecomp_hle_header)
+file(READ "${PCRECOMP_HLE_DIR}/dsound.c" _pcrecomp_dsound_source)
 file(READ "${PCRECOMP_ROOT}/runtime/recomp32/recomp_types.h"
     _pcrecomp_types_source)
 string(FIND "${_pcrecomp_module_source}" "native_export" _pcrecomp_native_export)
@@ -38,10 +39,15 @@ string(FIND "${_pcrecomp_module_source}" "hle_module_add_virtual"
     _pcrecomp_virtual_impl)
 string(FIND "${_pcrecomp_hle_header}" "hle_module_add_virtual"
     _pcrecomp_virtual_api)
+string(FIND "${_pcrecomp_hle_header}" "hle_dsound_set_bus_gain"
+    _pcrecomp_audio_bus_api)
+string(FIND "${_pcrecomp_dsound_source}" "hle_dsound_set_bus_gain"
+    _pcrecomp_audio_bus_impl)
 string(FIND "${_pcrecomp_types_source}" "__attribute__((selectany))"
     _pcrecomp_selectany)
 if(_pcrecomp_native_export EQUAL -1 OR _pcrecomp_selectany EQUAL -1 OR
-   _pcrecomp_virtual_impl EQUAL -1 OR _pcrecomp_virtual_api EQUAL -1)
+   _pcrecomp_virtual_impl EQUAL -1 OR _pcrecomp_virtual_api EQUAL -1 OR
+   _pcrecomp_audio_bus_api EQUAL -1 OR _pcrecomp_audio_bus_impl EQUAL -1)
     message(FATAL_ERROR
         "pcrecomp is missing the LEGO Chess host patches. Apply them from the "
         "repository root with:\n"
@@ -332,7 +338,7 @@ if(LEGOCHESS_RECOMP_DIR)
     # need to point at a real game installation.
     set(LEGOCHESS_SELFTEST_CONFIG "${CMAKE_CURRENT_BINARY_DIR}/host_selftest.ini")
     file(GENERATE OUTPUT "${LEGOCHESS_SELFTEST_CONFIG}" CONTENT
-        "exe=$<TARGET_FILE:legochess_recomp>\ndata=${CMAKE_CURRENT_BINARY_DIR}\nlanguage=en\nopengl=0\nclick_assist=0\nnative_midi=0\nwindow_width=1024\nwindow_height=768\nrender_width=0\nrender_height=0\nfullscreen=0\nmaster_volume=50\nmute=0\n")
+        "exe=$<TARGET_FILE:legochess_recomp>\ndata=${CMAKE_CURRENT_BINARY_DIR}\nlanguage=en\nopengl=0\nclick_assist=0\nnative_midi=0\nwindow_width=1024\nwindow_height=768\nrender_width=0\nrender_height=0\nfullscreen=0\nmaster_volume=50\nmusic_volume=80\nfmv_volume=70\nsfx_volume=60\nmute=0\n")
     add_test(NAME host_check_selftest
         COMMAND $<TARGET_FILE:legochess_recomp> --check --config "${LEGOCHESS_SELFTEST_CONFIG}")
     set_tests_properties(host_check_selftest PROPERTIES

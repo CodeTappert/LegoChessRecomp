@@ -133,7 +133,8 @@ static void usage(const char *prog) {
             "       [--opengl] [--language en|de|it | --langid <LANGID>]\n"
             "       [--width <pixels>] [--height <pixels>] [--fullscreen|--windowed]\n"
             "       [--render-width <pixels>] [--render-height <pixels>] (0 = match window)\n"
-            "       [--volume <0..100>] [--mute|--unmute]\n"
+            "       [--volume <0..100>] [--music-volume <0..100>] [--fmv-volume <0..100>] [--sfx-volume <0..100>]\n"
+            "       [--mute|--unmute]\n"
             "       [--click-assist|--no-click-assist]  piece-body selection assist (default off)\n"
             "       [--native-midi|--no-native-midi]  use a native WinMM MIDI device for music\n"
             "       [--clicklog <file>]  log mouse events and F9/F10 markers\n"
@@ -226,6 +227,9 @@ int main(int argc, char **argv) {
     int render_height = -1;
     int fullscreen = -1;
     int master_volume = -1;
+    int music_volume = -1;
+    int fmv_volume = -1;
+    int sfx_volume = -1;
     int mute = -1;
     HostConfig config;
     host_config_init(&config);
@@ -307,6 +311,21 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "[host] invalid --volume: %s\n", argv[i]);
                 return 2;
             }
+        } else if (!strcmp(argv[i], "--music-volume") && i + 1 < argc) {
+            if (parse_int_arg(argv[++i], 0, 100, &music_volume)) {
+                fprintf(stderr, "[host] invalid --music-volume: %s\n", argv[i]);
+                return 2;
+            }
+        } else if (!strcmp(argv[i], "--fmv-volume") && i + 1 < argc) {
+            if (parse_int_arg(argv[++i], 0, 100, &fmv_volume)) {
+                fprintf(stderr, "[host] invalid --fmv-volume: %s\n", argv[i]);
+                return 2;
+            }
+        } else if (!strcmp(argv[i], "--sfx-volume") && i + 1 < argc) {
+            if (parse_int_arg(argv[++i], 0, 100, &sfx_volume)) {
+                fprintf(stderr, "[host] invalid --sfx-volume: %s\n", argv[i]);
+                return 2;
+            }
         } else if (!strcmp(argv[i], "--mute")) {
             mute = 1;
         } else if (!strcmp(argv[i], "--unmute")) {
@@ -356,6 +375,9 @@ int main(int argc, char **argv) {
     }
     if (fullscreen < 0) fullscreen = config.fullscreen;
     if (master_volume < 0) master_volume = config.master_volume;
+    if (music_volume < 0) music_volume = config.music_volume;
+    if (fmv_volume < 0) fmv_volume = config.fmv_volume;
+    if (sfx_volume < 0) sfx_volume = config.sfx_volume;
     if (mute < 0) mute = config.mute;
     HostConfig runtime = config;
     runtime.window_width = window_width;
@@ -364,6 +386,9 @@ int main(int argc, char **argv) {
     runtime.render_height = render_height;
     runtime.fullscreen = fullscreen;
     runtime.master_volume = master_volume;
+    runtime.music_volume = music_volume;
+    runtime.fmv_volume = fmv_volume;
+    runtime.sfx_volume = sfx_volume;
     runtime.mute = mute;
     runtime.click_assist = click_assist >= 0 ? click_assist : 0;
     runtime.native_midi = native_midi >= 0 ? native_midi : 0;
@@ -443,8 +468,10 @@ int main(int argc, char **argv) {
                     render_width, render_height);
         else
             fprintf(stderr, "[check] render: match window\n");
-        fprintf(stderr, "[check] master volume: %d%%%s\n", master_volume,
-                mute ? " (muted)" : "");
+        fprintf(stderr,
+                "[check] volume: master %d%%%s, music %d%%, fmv %d%%, sfx %d%%\n",
+                master_volume, mute ? " (muted)" : "", music_volume,
+                fmv_volume, sfx_volume);
         fprintf(stderr, "[check] click assist: %s\n",
                 runtime.click_assist ? "on" : "off");
         fprintf(stderr, "[check] native MIDI: %s\n",
@@ -547,12 +574,18 @@ int main(int argc, char **argv) {
     }
     {
         float host_gain = mute ? 0.0f : (float)master_volume / 100.0f;
+        float music_gain = (float)music_volume / 100.0f;
         hle_dsound_set_master(host_gain);
-        midi_host_set_master(host_gain);
+        hle_dsound_set_bus_gain(HLE_AUDIO_BUS_MUSIC, music_gain);
+        hle_dsound_set_bus_gain(HLE_AUDIO_BUS_FMV, (float)fmv_volume / 100.0f);
+        hle_dsound_set_bus_gain(HLE_AUDIO_BUS_SFX, (float)sfx_volume / 100.0f);
+        midi_host_set_master(host_gain * music_gain);
     }
-    fprintf(stderr, "[host] display: %dx%d%s | master volume: %d%%%s\n",
+    fprintf(stderr,
+            "[host] display: %dx%d%s | master volume: %d%%%s | music %d%% fmv %d%% sfx %d%%\n",
             window_width, window_height, fullscreen ? " (fullscreen)" : "",
-            master_volume, mute ? " (muted)" : "");
+            master_volume, mute ? " (muted)" : "", music_volume, fmv_volume,
+            sfx_volume);
     if (render_width > 0 && render_height > 0)
         fprintf(stderr, "[host] render resolution: %dx%d\n",
                 render_width, render_height);

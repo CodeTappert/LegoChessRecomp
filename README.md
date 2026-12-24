@@ -80,15 +80,19 @@ generated code live in ignored `game/` and `work/` directories.
 - **Launcher, F1 overlay and quality controls:** the platform launch scripts open
   a GUI settings launcher when run with no arguments; extra CLI arguments keep
   the previous direct launch. The launcher and the in-game F1 overlay expose
-  window resolution, an independent internal render resolution
-  (`render_width`/`render_height`, `0x0` = match window), fullscreen, master
-  volume and mute, click assist and native MIDI. Window/fullscreen, master
-  volume/mute and click assist apply live; render-target changes take effect on
-  the next frame and native MIDI takes effect on the next start. Settings persist
-  to `legochess.ini`. The internal render target draws the game offscreen and
+  window resolution and an independent internal render resolution
+  (`render_width`/`render_height`, `0x0` = match window) as dropdowns, master,
+  music, FMV and sounds volumes as draggable sliders, plus fullscreen, mute,
+  click assist and native MIDI. Music covers the MIDI soundtrack and the
+  Win/Lose cues, FMV covers AVI movie audio, and Sounds covers menu, voice,
+  ambience and board effects. Window/fullscreen, all volume controls and click
+  assist apply live; render-target changes take effect on the next frame and
+  native MIDI takes effect on the next start. Settings persist to
+  `legochess.ini`. The internal render target draws the game offscreen and
   scales it to any window, falling back to match-window if framebuffer objects
   are unavailable. A `--check` mode validates config, game paths and build
-  options. Verified on Windows and Linux/Xvfb, including F1 key injection,
+  options. Verified on Windows and Linux/Xvfb, including mouse and keyboard
+  drive of the overlay (dropdown, sliders and mixer buses), F1 key injection,
   render-target switching and launcher host spawning.
 - **Optional follow-up validation and polish:** Story win/lose and outro cutscene
   checks, deeper save/load and destination-click testing, a GUI host/edition
@@ -244,6 +248,8 @@ upstream smoke tests (`win32hle_selftest`, `ddraw_selftest`, `dinput_selftest`,
 `host_config_selftest` (config parsing/saving), `midi_selftest` (software synth),
 `host_check_selftest` (the built host's `--check` mode) and
 `launcher_ui_selftest` (launcher rendering under SDL's dummy video driver).
+`dsound_selftest` additionally covers the SFX/FMV/MUSIC mixer buses, AVI movie
+audio handoff, the 44.1 kHz stereo music classification and host audio streams.
 These checks pass for the Windows x64 update, all three 1.0 base and the
 no-FFmpeg builds, and for the linked Linux x64 update and base builds.
 
@@ -473,14 +479,16 @@ The repository root contains platform launchers and a shared INI file:
 Supported `legochess.ini` keys are `exe`, `data`, `language` (`auto`, `en`, `de`,
 `it`), `opengl`, `headless`, `click_assist`, `native_midi`, `window_width`,
 `window_height`, `render_width`, `render_height`, `fullscreen`, `master_volume`,
-`mute` and `click_log`. Relative paths are resolved against the config file. The
-sample uses `game/en`, the native renderer, automatic language selection,
-`click_assist=1` and `native_midi=0`; set `click_assist=0` for the original
-square-only hit test, or `native_midi=1` to try a native WinMM MIDI device. The
-host's own default is off for both optional improvements; the software MIDI synth
-is the default backend. The launcher window is controllable with
-Up/Down/Left/Right/Enter/Esc or with the on-screen `<`/`>` arrows and Play/Quit
-buttons.
+`music_volume`, `fmv_volume`, `sfx_volume`, `mute` and `click_log`. Relative
+paths are resolved against the config file. The sample uses `game/en`, the native
+renderer, automatic language selection, `click_assist=1` and `native_midi=0`; set
+`click_assist=0` for the original square-only hit test, or `native_midi=1` to try
+a native WinMM MIDI device. The host's own default is off for both optional
+improvements; the software MIDI synth is the default backend. The launcher uses
+dropdowns for both resolutions, draggable sliders for the four volumes, and
+clickable toggle rows; Play/Quit are buttons. Keyboard control is still
+available: Up/Down selects, Left/Right adjusts, Enter opens a dropdown or
+toggles a row, and Esc quits.
 
 The two resolution settings are independent:
 
@@ -493,14 +501,21 @@ The two resolution settings are independent:
 
 `fullscreen=1` (or `--fullscreen`) starts fullscreen; fullscreen uses the desktop
 for the window while the render target keeps its selected internal size.
-`master_volume` (0..100) and `mute` scale the DirectSound/movie/software-MIDI mix
-and the native WinMM MIDI volume. `--width`, `--height`, `--render-width`,
-`--render-height`, `--fullscreen`/`--windowed`, `--volume`, `--mute`/`--unmute`
-provide direct CLI overrides.
+`master_volume`, `music_volume`, `fmv_volume` and `sfx_volume` are 0..100, with
+`mute` as the master mute. Music also scales the native WinMM MIDI volume;
+software MIDI and movie audio use their own mixer buses. The sound-effect bus is
+the default for unspecialised DirectSound buffers and waveOut streams.
+`--width`, `--height`, `--render-width`, `--render-height`,
+`--fullscreen`/`--windowed`, `--volume`, `--music-volume`, `--fmv-volume`,
+`--sfx-volume`, `--mute`/`--unmute` provide direct CLI overrides.
 
-In game, press F1 to open the settings overlay (F1 or Esc closes it): Up/Down
-selects a row, Left/Right changes it, and Enter/Space toggles or advances it.
-Window resolution, fullscreen, master volume, mute and click assist apply live.
+In game, press F1 to open the settings overlay (F1 or Esc closes it). The overlay
+is mouse-enabled: click a dropdown field, then an option; click a toggle row; or
+drag a slider. The boxed fields are dropdowns and the gold bars are volume
+sliders. With the keyboard, Up/Down selects a row, Left/Right adjusts or cycles
+it, and Enter/Space opens a dropdown or toggles a row. While a dropdown is open,
+Up/Down chooses and Enter selects; Esc cancels just the dropdown. Window
+resolution, fullscreen, all volumes, mute and click assist apply live.
 Render-resolution changes activate an offscreen target on the next frame. Native
 MIDI is saved for the next start because switching an active WinMM device is not
 safe. The overlay blocks game input while open and autosaves changes to the
@@ -512,9 +527,9 @@ For a preflight check of the configuration, paths and build options, run:
 build/host-x64/legochess_recomp.exe --check --config legochess.ini
 ```
 
-`--check` reports the executable/data paths, window and render settings, audio,
-click-assist/native-MIDI toggles, language, OpenGL and FFmpeg build state, and
-returns nonzero if the executable or data directory is missing.
+`--check` reports the executable/data paths, window and render settings, all four
+volume levels, click-assist/native-MIDI toggles, language, OpenGL and FFmpeg
+build state, and returns nonzero if the executable or data directory is missing.
 
 Developer-only test switches, not launcher configuration:
 `LEGOCHESS_GL_TEST_HIDDEN=1` hides the OpenGL window for automated runs;
@@ -522,7 +537,9 @@ Developer-only test switches, not launcher configuration:
 `LEGOCHESS_GL_AUTO_MOVIE_WAIT_MS` adjusts how long the auto-profile harness waits
 for the startup AVI sequence before injecting input;
 `LEGOCHESS_CLICK_ASSIST_TRACE=1` logs each click-assist decision and the
-engine-specific board state; and `LEGOCHESS_GL_CLICK_SCRIPT=<file>` runs a
+engine-specific board state; `LEGOCHESS_AUDIO_TRACE=1` logs DirectSound buffer
+categories, stream bus assignments and the AVI-to-FMV audio handoff; and
+`LEGOCHESS_GL_CLICK_SCRIPT=<file>` runs a
 developer wait/board/media/move/click/clicknow/key script (coordinates in the
 640x480 game space, `key` names such as `f1`, `up`, `right`, `enter` and `esc`)
 through SDL input injection; `board` dumps engine-specific board state and

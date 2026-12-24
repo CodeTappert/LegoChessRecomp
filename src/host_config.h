@@ -27,6 +27,9 @@ typedef struct HostConfig {
     int render_height;
     int fullscreen;
     int master_volume;               /* 0..100 */
+    int music_volume;                /* 0..100 */
+    int fmv_volume;                  /* 0..100 */
+    int sfx_volume;                  /* 0..100 */
     int mute;
 } HostConfig;
 

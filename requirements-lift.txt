@@ -1,2 +1,2 @@
 # Used by tools/lift_game.py and pcrecomp's 32-bit lift toolchain.
-capstone>=5.0
+capstone>=5.0.7

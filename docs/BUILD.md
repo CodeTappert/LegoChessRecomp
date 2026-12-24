@@ -6,6 +6,17 @@ the short version, requirements and credits.
 The repository contains no game data. You must supply your own ISO or disc
 image and, for the default host, the official 2.06B update.
 
+Clone the repository and enter it. A Git checkout is required because the build
+scripts initialize and patch the pcrecomp submodule; the scripts do that
+automatically if you did not use `--recursive`:
+
+```sh
+git clone --recursive https://github.com/CodeTappert/LegoChessRecomp.git
+cd LegoChessRecomp
+```
+
+A GitHub source ZIP is not sufficient because it does not contain `pcrecomp`.
+
 ## One-command Windows build
 
 `build.ps1` applies the pcrecomp patch, extracts the ISO and update, lifts the
@@ -60,8 +71,40 @@ The update host is written to `build/host-x64`; base hosts go to
 The script copies SDL2, SDL2_ttf, FFmpeg and the MinGW runtime DLLs beside the
 host and prints the `legochess.ini` keys and direct run command.
 
+## One-command Linux build
+
+On x86-64 Linux, install the packages listed under "Linux host build" below and
+the same Python requirements as above. The `build.sh` helper is POSIX `sh`
+(Bash is not required) and runs the same patch/extract/lift/build flow:
+
+```sh
+./build.sh --language en \
+  --iso "/path/LEGO Chess.iso" \
+  --patch "/path/Upgrade206b_int.exe"
+```
+
+For a 1.0 base host, use `--base` and omit `--patch`:
+
+```sh
+./build.sh --language de \
+  --iso "/path/LEGO Schach (Germany).iso" --base
+```
+
+It uses Ninja when available and otherwise CMake's default generator. FFmpeg
+development libraries are required for movie playback unless `--no-ffmpeg` is
+used; use `--deps-root`, `--sdl2-prefix`, `--sdl2-ttf-prefix` and
+`--ffmpeg-root` for non-system packages. `--cmake`, `--ninja`, `--cc` and
+`--python` override tools. Other options mirror `build.ps1`: `--test`, `--clean`,
+`--skip-extract`, `--skip-lift`, `--jobs`, `--game-dir`, `--work-dir`,
+`--recomp-dir` and `--build-dir`.
+
+The update host is written to `build/linux-x64`; base hosts go to
+`build/linux-x64-base`, `build/linux-x64-de-base` or `build/linux-x64-it-base`.
+The script prints the `legochess.ini` keys and direct run command. Relative
+paths are resolved from the repository root.
+
 The sections below are the equivalent manual build steps, useful when you need
-to customize the toolchain, investigate a failure, or build on Linux.
+to customize a toolchain or investigate a failure.
 
 ## Prepare pcrecomp
 
@@ -159,7 +202,7 @@ lifts and hosts; see [Base 1.0 hosts](#base-10-hosts) below.
 
 ## Lift the game executable
 
-The lift needs `capstone`:
+The lift needs `capstone` 5.0.7 or newer:
 
 ```powershell
 pip install -r requirements-lift.txt
@@ -306,7 +349,7 @@ SDL2_ttf, OpenGL and (for AVI movie playback) FFmpeg 6.1+ development headers.
 Debian/Ubuntu:
 
 ```sh
-sudo apt-get install build-essential cmake ninja-build python3 \
+sudo apt-get install git build-essential cmake ninja-build python3 python3-pip \
   libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev \
   libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev
 ```
@@ -314,11 +357,12 @@ sudo apt-get install build-essential cmake ninja-build python3 \
 Alpine:
 
 ```sh
-apk add build-base cmake ninja python3 pkgconf sdl2-dev sdl2_ttf-dev mesa-dev ffmpeg-dev
+apk add git build-base cmake ninja python3 py3-pip pkgconf sdl2-dev sdl2_ttf-dev mesa-dev ffmpeg-dev
 ```
 
-Without the FFmpeg development packages the host still builds and skips AVI
-movies.
+Without the FFmpeg development packages the manual CMake build still succeeds
+and skips AVI movies. The one-command `build.sh` requires FFmpeg unless
+`--no-ffmpeg` is passed.
 
 Build the host with the helper (it defaults to the generated module in
 `work/en/recomp`; override that with `LEGOCHESS_RECOMP_DIR`):

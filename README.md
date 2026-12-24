@@ -55,8 +55,9 @@ corresponding `build/linux-x64*` directories; see
 
 ## Port features
 
-- `build.ps1` runs the pcrecomp patch, extraction, lifting and Windows host
-  build in one command, then stages the runtime DLLs beside the host.
+- `build.ps1` (Windows) and `build.sh` (Linux) run the pcrecomp patch,
+  extraction, lifting and host build in one command. `build.ps1` also stages the
+  Windows runtime DLLs beside the host.
 - Setup extracts known ISO builds, verifies hashes, installs the localized UI
   string table and applies the official 2.06B update.
 - The native OpenGL renderer implements the KLib renderer slots without a
@@ -80,10 +81,11 @@ corresponding `build/linux-x64*` directories; see
 ## Requirements
 
 - Windows 10/11 x64 for the primary target, or an x86-64 Linux system.
-- PowerShell 7 (`pwsh`) for the Windows build script.
+- PowerShell 7 (`pwsh`) for the Windows build script, or POSIX `sh` for the
+  Linux script (Bash is not required).
 - Python 3.10 or newer.
 - `pip install -r requirements.txt` for extraction (`pycdlib`).
-- `pip install -r requirements-lift.txt` for lifting (`capstone`).
+- `pip install -r requirements-lift.txt` for lifting (`capstone` 5.0.7+).
 - A legally obtained supported LEGO Chess ISO. BIN/CUE images must be converted
   to ISO first.
 - The official 2.06B update (`Upgrade206b_int.exe`, or the ZIP containing it)
@@ -99,7 +101,20 @@ No compiler toolchain, SDL or FFmpeg package is downloaded by this repository.
 
 ## Build
 
-The Windows build is one command. `build.ps1` applies the pcrecomp runtime patch,
+Clone the repository and enter it. A Git checkout is required because both
+builders initialize and patch the `third_party/pcrecomp` submodule; the scripts
+do that initialization automatically if you did not use `--recursive`:
+
+```sh
+git clone --recursive https://github.com/CodeTappert/LegoChessRecomp.git
+cd LegoChessRecomp
+```
+
+A GitHub source ZIP is not sufficient because it does not contain `pcrecomp`.
+
+### Windows
+
+The build is one command. `build.ps1` applies the pcrecomp runtime patch,
 extracts your own ISO and update, lifts the game executable, runs CMake/Ninja and
 stages the runtime DLLs. It downloads no toolchain or game data. Python packages
 and the C/SDL/FFmpeg dependencies still need to be installed first:
@@ -138,10 +153,30 @@ script stages SDL2, SDL2_ttf, FFmpeg and the MinGW runtime DLLs beside the host
 and prints the `legochess.ini` keys and direct run command. `game/`, `work/` and
 `build/` are ignored by Git; do not commit them.
 
-The full manual build matrix, including base-only extraction, all three 1.0
-hosts, Linux, developer switches and CMake commands, is in
-[docs/BUILD.md](docs/BUILD.md). Linux has a manual build path via
-`tools/build_linux.sh`; see that document for the package list and commands.
+### Linux
+
+On x86-64 Linux, install the packages listed in [docs/BUILD.md](docs/BUILD.md)
+and the same Python requirements shown above, then run `build.sh` (POSIX `sh`;
+Bash is not required):
+
+```sh
+./build.sh --language en \
+  --iso "/path/LEGO Chess.iso" \
+  --patch "/path/Upgrade206b_int.exe"
+```
+
+Use `--base` and omit `--patch` for an unupdated 1.0 base host. The script applies
+the pcrecomp patch, extracts, lifts, builds and prints the `legochess.ini` keys.
+It uses Ninja when available and otherwise CMake's default generator. FFmpeg
+development files are required for movies unless `--no-ffmpeg` is passed;
+`--deps-root` or the explicit prefix options can point at non-system
+dependencies. `--test` runs CTest, and `--clean`, `--skip-extract` and
+`--skip-lift` are available for incremental work.
+
+Linux update output is `build/linux-x64`; base hosts use the matching
+`build/linux-x64-base`, `build/linux-x64-de-base` or
+`build/linux-x64-it-base` directories. The full manual build matrix and all
+builder options are in [docs/BUILD.md](docs/BUILD.md).
 
 ## Launcher and settings
 
@@ -217,26 +252,30 @@ python -m unittest discover -s tests
 
 The setup and lift tools need the packages listed under Requirements; the unit
 tests themselves do not need a game image or those packages. CI runs the
-repository self-test and these unit tests; it does not build the host because
-that requires the user's lifted game code. After building a host, the CTest
-suite can be run with `build.ps1 ... -Test` or:
+repository self-test, these unit tests and build-script syntax checks; it does
+not build the host because that requires the user's lifted game code. After
+building a host, the CTest suite can be run with `build.ps1 ... -Test`
+(Windows) or `build.sh ... --test` (Linux), or directly:
 
 ```powershell
 ctest --test-dir build/host-x64 --output-on-failure
 ```
 
+On Linux use `ctest --test-dir build/linux-x64 --output-on-failure`.
+
 ## Repository layout
 
 ```text
-.github/workflows/ci.yml    repository self-test and Python unit tests
+.github/workflows/ci.yml    script checks, self-test and Python unit tests
 build.ps1                   one-command Windows extract/lift/build helper
+build.sh                    one-command Linux extract/lift/build helper
 CMakeLists.txt              x64 host runtime build
 LICENSE                     MIT license for the project's own code
 README.md                   this document
 THIRD_PARTY_NOTICES.md      third-party credits and notices
 extract_game.py             extraction CLI entry point
 requirements.txt            setup Python dependencies (pycdlib)
-requirements-lift.txt       lift-time Python dependency (capstone)
+requirements-lift.txt       lift-time Python dependency (capstone 5.0.7+)
 docs/
   BUILD.md                  full build matrix, base hosts and Linux notes
   LOCALIZED_TITLES.md       localized product names and sources

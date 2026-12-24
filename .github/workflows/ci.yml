@@ -33,6 +33,11 @@ jobs:
             exit 1
           }
 
+      - name: Check build.sh syntax
+        run: |
+          sh -n build.sh
+          test -x build.sh
+
       - name: Repository hygiene
         run: python tools/self_test.py
 

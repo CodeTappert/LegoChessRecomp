@@ -224,9 +224,9 @@ if (-not $SkipExtract) {
     }
 }
 if (-not $SkipLift) {
-    & $PythonPath -c "import capstone" 2>$null
+    & $PythonPath -c "import capstone; parts = tuple(int(x) for x in capstone.__version__.split('.')[:3]); raise SystemExit(0 if parts >= (5, 0, 7) else 1)" 2>$null
     if ($LASTEXITCODE -ne 0) {
-        throw "Python package capstone is missing. Run: `"$PythonPath`" -m pip install -r requirements-lift.txt"
+        throw "Python package capstone 5.0.7 or newer is required. Run: `"$PythonPath`" -m pip install -r requirements-lift.txt"
     }
 }
 
@@ -435,12 +435,14 @@ $cmakeArgs = @(
     "-DCMAKE_C_COMPILER=$($GccPath.Replace('\', '/'))",
     "-DCMAKE_MAKE_PROGRAM=$($NinjaPath.Replace('\', '/'))",
     "-DCMAKE_PREFIX_PATH=$($cmakePrefixPath.Replace('\', '/'))",
+    "-DPython3_EXECUTABLE=$($PythonPath.Replace('\', '/'))",
     "-DLEGOCHESS_RECOMP_DIR=$($RecompDir.Replace('\', '/'))",
     '-DLEGOCHESS_BUILD_HOST_TESTS=ON'
 )
 if ($NoFFmpeg) {
     $cmakeArgs += '-DLEGOCHESS_WITH_FFMPEG=OFF'
 } else {
+    $cmakeArgs += '-DLEGOCHESS_WITH_FFMPEG=ON'
     $cmakeArgs += "-DLEGOCHESS_FFMPEG_ROOT=$($FFmpegRoot.Replace('\', '/'))"
 }
 

@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  self-test:
+    name: Repository self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Repository hygiene
+        run: python tools/self_test.py
+
+      - name: Python unit tests
+        run: python -m unittest discover -s tests
+
+      - name: Check pcrecomp host patch
+        run: git -C third_party/pcrecomp apply --check ../../patches/pcrecomp-win64-host.patch

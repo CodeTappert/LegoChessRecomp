@@ -1,9 +1,15 @@
-# User-supplied game data; never commit these.
+# User-supplied game data and build output; never commit these.
 /game/
 /work/
 /build/
 *.iso
 *.ISO
+*.cue
+*.bin
+*.chd
+*.sbi
+*.mcr
+*.mcd
 *.7z
 *.zip
 *.exe
@@ -16,6 +22,7 @@
 *.wav
 *.avi
 *.mid
+*.log
 
 # Python
 __pycache__/

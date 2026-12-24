@@ -22,6 +22,17 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Parse build.ps1
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $env:GITHUB_WORKSPACE 'build.ps1'), [ref]$null, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | Format-List
+            exit 1
+          }
+
       - name: Repository hygiene
         run: python tools/self_test.py
 

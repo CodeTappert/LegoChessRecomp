@@ -55,6 +55,8 @@ corresponding `build/linux-x64*` directories; see
 
 ## Port features
 
+- `build.ps1` runs the pcrecomp patch, extraction, lifting and Windows host
+  build in one command, then stages the runtime DLLs beside the host.
 - Setup extracts known ISO builds, verifies hashes, installs the localized UI
   string table and applies the official 2.06B update.
 - The native OpenGL renderer implements the KLib renderer slots without a
@@ -78,6 +80,7 @@ corresponding `build/linux-x64*` directories; see
 ## Requirements
 
 - Windows 10/11 x64 for the primary target, or an x86-64 Linux system.
+- PowerShell 7 (`pwsh`) for the Windows build script.
 - Python 3.10 or newer.
 - `pip install -r requirements.txt` for extraction (`pycdlib`).
 - `pip install -r requirements-lift.txt` for lifting (`capstone`).
@@ -96,70 +99,49 @@ No compiler toolchain, SDL or FFmpeg package is downloaded by this repository.
 
 ## Build
 
-The short path below builds the default 2.06B update host on Windows. The full
-build matrix, including the three 1.0 base hosts, the Linux host, base-only
-extraction and developer switches, is in [docs/BUILD.md](docs/BUILD.md).
-All Windows commands use PowerShell.
-
-From a recursive clone of this repository, apply the pcrecomp runtime patch:
+The Windows build is one command. `build.ps1` applies the pcrecomp runtime patch,
+extracts your own ISO and update, lifts the game executable, runs CMake/Ninja and
+stages the runtime DLLs. It downloads no toolchain or game data. Python packages
+and the C/SDL/FFmpeg dependencies still need to be installed first:
 
 ```powershell
-git submodule update --init --recursive
-git -C third_party/pcrecomp apply ../../patches/pcrecomp-win64-host.patch
+pip install -r requirements.txt -r requirements-lift.txt
 ```
 
-Extract your own game data and the official update:
+Then build the update host:
 
 ```powershell
-pip install -r requirements.txt
-
-python extract_game.py --iso "D:\isos\LEGO Chess.iso" `
-  --patch "D:\isos\Upgrade206b_int.exe" `
-  --game-dir game/en --work-dir work/en
-
-python extract_game.py --iso "D:\isos\LEGO Schach (Germany).iso" `
-  --patch "D:\isos\Upgrade206b_int.exe" `
-  --game-dir game/de --work-dir work/de
-
-python extract_game.py --iso "D:\isos\LEGO Scacchi (Italy) (Rerelease).iso" `
-  --patch "D:\isos\Upgrade206b_int.exe" `
-  --game-dir game/it --work-dir work/it
+pwsh ./build.ps1 -Language en `
+  -Iso "D:\isos\LEGO Chess.iso" `
+  -Patch "D:\isos\Upgrade206b_int.exe"
 ```
 
-Lift the update executable:
+Use the matching `-Language` and ISO for German (`de`) or Italian (`it`). For an
+unupdated 1.0 base host, add `-Base` and omit `-Patch`:
 
 ```powershell
-pip install -r requirements-lift.txt
-
-python tools/lift_game.py --exe "work/en/original/2.06b/Lego Chess.exe" `
-  --out work/en/recomp
+pwsh ./build.ps1 -Language de `
+  -Iso "D:\isos\LEGO Schach (Germany).iso" -Base
 ```
 
-Link the generated code into the Windows host. Adjust the SDL2, FFmpeg and
-generated-code paths to your machine:
+The script auto-detects CMake and Ninja from PATH or Visual Studio Build Tools,
+MinGW GCC from PATH, and SDL2/SDL2_ttf/FFmpeg under `C:\deps` or the repository's
+parent `tools` directory. Use `-DepsRoot <dir>` if your packages live elsewhere,
+or override individual paths with `-Sdl2Prefix`, `-Sdl2TtfPrefix` and
+`-FFmpegRoot`. `-NoFFmpeg` builds without movie playback; `-Test` runs the host
+CTest checks after the build. `-Clean`, `-SkipExtract` and `-SkipLift` are
+available for incremental work.
 
-```powershell
-cmake -S . -B build/host-x64 -G Ninja `
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc `
-  "-DCMAKE_PREFIX_PATH=C:\deps\SDL2-2.32.10\x86_64-w64-mingw32;C:\deps\SDL2_ttf-2.24.0\x86_64-w64-mingw32" `
-  "-DLEGOCHESS_FFMPEG_ROOT=C:\deps\ffmpeg-n8.1-latest-win64-gpl-shared-8.1" `
-  "-DLEGOCHESS_RECOMP_DIR=C:/path/to/work/en/recomp"
-cmake --build build/host-x64
-```
+The update host is written to `build/host-x64`; base hosts use
+`build/host-x64-base`, `build/host-x64-de-base` or `build/host-x64-it-base`. The
+script stages SDL2, SDL2_ttf, FFmpeg and the MinGW runtime DLLs beside the host
+and prints the `legochess.ini` keys and direct run command. `game/`, `work/` and
+`build/` are ignored by Git; do not commit them.
 
-Run the host:
-
-```powershell
-build/host-x64/legochess_recomp.exe `
-  --exe "game/en/Lego Chess.exe" `
-  --data game/en `
-  --opengl
-```
-
-For the Linux path, install the packages listed in
-[docs/BUILD.md](docs/BUILD.md), then run `tools/build_linux.sh` (or use the manual
-CMake commands in that document). The helper uses `work/en/recomp` by default;
-set `LEGOCHESS_RECOMP_DIR` to point at another generated module.
+The full manual build matrix, including base-only extraction, all three 1.0
+hosts, Linux, developer switches and CMake commands, is in
+[docs/BUILD.md](docs/BUILD.md). Linux has a manual build path via
+`tools/build_linux.sh`; see that document for the package list and commands.
 
 ## Launcher and settings
 
@@ -237,7 +219,7 @@ The setup and lift tools need the packages listed under Requirements; the unit
 tests themselves do not need a game image or those packages. CI runs the
 repository self-test and these unit tests; it does not build the host because
 that requires the user's lifted game code. After building a host, the CTest
-suite can be run with:
+suite can be run with `build.ps1 ... -Test` or:
 
 ```powershell
 ctest --test-dir build/host-x64 --output-on-failure
@@ -247,6 +229,7 @@ ctest --test-dir build/host-x64 --output-on-failure
 
 ```text
 .github/workflows/ci.yml    repository self-test and Python unit tests
+build.ps1                   one-command Windows extract/lift/build helper
 CMakeLists.txt              x64 host runtime build
 LICENSE                     MIT license for the project's own code
 README.md                   this document

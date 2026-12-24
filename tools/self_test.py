@@ -33,6 +33,7 @@ REQUIRED_FILES = (
     ".gitmodules",
     ".gitignore",
     ".github/workflows/ci.yml",
+    "build.ps1",
     "patches/pcrecomp-win64-host.patch",
     "docs/BUILD.md",
     "docs/X64_HOST.md",

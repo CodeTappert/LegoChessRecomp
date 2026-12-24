@@ -6,6 +6,63 @@ the short version, requirements and credits.
 The repository contains no game data. You must supply your own ISO or disc
 image and, for the default host, the official 2.06B update.
 
+## One-command Windows build
+
+`build.ps1` applies the pcrecomp patch, extracts the ISO and update, lifts the
+executable, configures and builds the host, and stages the runtime DLLs. It does
+not download any toolchain or game data. PowerShell 7 (`pwsh`) and the Python
+requirements are prerequisites:
+
+```powershell
+pip install -r requirements.txt -r requirements-lift.txt
+```
+
+```powershell
+pwsh ./build.ps1 -Language en `
+  -Iso "D:\isos\LEGO Chess.iso" `
+  -Patch "D:\isos\Upgrade206b_int.exe"
+```
+
+For a base 1.0 host, add `-Base` and omit `-Patch`:
+
+```powershell
+pwsh ./build.ps1 -Language de `
+  -Iso "D:\isos\LEGO Schach (Germany).iso" -Base
+```
+
+The script finds CMake and Ninja on PATH or in Visual Studio Build Tools, MinGW
+GCC on PATH, and SDL2/SDL2_ttf/FFmpeg under `C:\deps` or the repository's parent
+`tools` directory. The expected package layouts are:
+
+```text
+C:\deps\SDL2-*\x86_64-w64-mingw32
+C:\deps\SDL2_ttf-*\x86_64-w64-mingw32
+C:\deps\ffmpeg-*
+```
+
+(The script also accepts the same packages under a `sdl2`, `sdl2_ttf` and
+`ffmpeg` subdirectory.) Use `-DepsRoot <dir>` to search somewhere else, or pass
+`-Sdl2Prefix`, `-Sdl2TtfPrefix` and `-FFmpegRoot` explicitly. Use `-NoFFmpeg` to
+build without movie playback. `-CMake`, `-Ninja`, `-CCompiler` and `-Python`
+override the detected programs.
+
+Other useful options:
+
+- `-Test` runs the host/runtime CTest checks after building.
+- `-Clean` removes the selected build directory first.
+- `-SkipExtract` and `-SkipLift` reuse existing game data or generated C.
+- `-GameDir`, `-WorkDir`, `-RecompDir` and `-BuildDir` override the default
+  ignored directories.
+- `-Jobs` sets the parallel build count.
+
+The update host is written to `build/host-x64`; base hosts go to
+`build/host-x64-base`, `build/host-x64-de-base` or `build/host-x64-it-base`.
+The script copies SDL2, SDL2_ttf, FFmpeg and the MinGW runtime DLLs beside the
+host and prints the `legochess.ini` keys and direct run command.
+
+The sections below are the equivalent manual build steps, useful when you need
+to customize the toolchain, investigate a failure, or build on Linux.
+
 ## Prepare pcrecomp
 
 The Windows host uses the pcrecomp runtime, pinned as a submodule at
@@ -357,7 +414,8 @@ base hosts.
 
 ## Tests
 
-After building a Windows host, run its CTest checks:
+After building a Windows host, run its CTest checks with `build.ps1 ... -Test`, or
+directly:
 
 ```powershell
 ctest --test-dir build/host-x64 --output-on-failure
